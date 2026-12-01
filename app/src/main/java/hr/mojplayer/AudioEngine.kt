@@ -18,6 +18,8 @@ import androidx.media3.exoplayer.RenderersFactory
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.MediaCodecAudioRenderer
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.common.MediaItem
 
 /**
  * Jedan zajednički player za cijelu aplikaciju, s equalizerom i timerom za spavanje.
@@ -58,13 +60,20 @@ object AudioEngine {
         val renderers = RenderersFactory { handler, _, audioListener, _, _ ->
             arrayOf<Renderer>(MediaCodecAudioRenderer(app, MediaCodecSelector.DEFAULT, handler, audioListener, sink))
         }
+        AiStems.load(app)
         val p = ExoPlayer.Builder(app, renderers)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(RoutingDataSource.Factory(app)))
             .setAudioAttributes(attrs, true)        // pauzira kad zazvoni telefon
             .setHandleAudioBecomingNoisy(true)      // pauzira kad izvučeš slušalice
             .setWakeMode(C.WAKE_MODE_LOCAL)         // CPU budan samo dok svira
             .build()
         p.setAudioSessionId(sessionId)
         p.addListener(object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                // pjesma razdvojena AI-jem ne ide kroz brzo razdvajanje
+                Stems.bypass = mediaItem?.localConfiguration?.uri?.scheme == "stems"
+            }
+
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM && sleepAtEnd) {
                     sleepAtEnd = false

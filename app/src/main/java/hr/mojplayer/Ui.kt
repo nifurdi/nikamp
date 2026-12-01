@@ -101,7 +101,7 @@ fun App(vm: MainViewModel) {
                 1 -> LibraryScreen(vm)
                 2 -> PlaylistsScreen(vm)
                 3 -> SoundScreen()
-                else -> InstrumentsScreen()
+                else -> InstrumentsScreen(vm)
             }
         }
     }
@@ -589,58 +589,128 @@ private val stemList = listOf(
 )
 
 @Composable
-fun InstrumentsScreen() {
+fun InstrumentsScreen(vm: MainViewModel) {
+    val cur = vm.nowId
+    @Suppress("UNUSED_VARIABLE") val refresh = vm.stemsVersion
+    val ai = vm.hasStems(cur)
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        ScreenTitle("Instrumenti")
+        if (cur == null) {
+            Hint("Pusti pjesmu, pa ovdje biraš koji instrumenti sviraju.")
+        } else if (ai) {
+            AiInstruments(vm)
+        } else {
+            AiSeparateCard(vm)
+            QuickInstruments()
+        }
+    }
+}
+
+private data class AiInfo(val idx: Int, val icon: ImageVector, val name: String, val desc: String)
+
+private val aiList = listOf(
+    AiInfo(AiStems.VOCALS, Icons.Filled.Mic, "Vokal", "Pjevač i prateći vokali"),
+    AiInfo(AiStems.DRUMS, Icons.Filled.Album, "Bubnjevi", "Bas bubanj, doboš, činele"),
+    AiInfo(AiStems.BASS, Icons.Filled.GraphicEq, "Bas gitara", "Bas i duboki tonovi"),
+    AiInfo(AiStems.OTHER, Icons.Filled.MusicNote, "Ostali instrumenti", "Gitare, klavir, klavijature, gudači")
+)
+
+@Composable
+fun AiInstruments(vm: MainViewModel) {
+    @Suppress("UNUSED_VARIABLE") val refresh = vm.aiVersion
+    val on = AiStems.on.toList()
+    fun only(vararg idx: Int) = List(AiStems.COUNT) { it in idx }
+    fun without(vararg idx: Int) = List(AiStems.COUNT) { it !in idx }
+    val presets: List<Pair<String, List<Boolean>>> = listOf(
+        "Sve" to List(AiStems.COUNT) { true },
+        "Bez vokala (karaoke)" to without(AiStems.VOCALS),
+        "Samo vokal" to only(AiStems.VOCALS),
+        "Samo bubnjevi" to only(AiStems.DRUMS),
+        "Samo bas" to only(AiStems.BASS),
+        "Samo instrumenti" to only(AiStems.OTHER),
+        "Bez bubnjeva" to without(AiStems.DRUMS),
+        "Bez basa" to without(AiStems.BASS),
+        "Bez instrumenata" to without(AiStems.OTHER)
+    )
+    Text(
+        "Ova pjesma je razdvojena AI-jem. Pali i gasi dijelove u bilo kojoj kombinaciji.",
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    Card {
+        Column(Modifier.padding(vertical = 4.dp)) {
+            aiList.forEachIndexed { n, st ->
+                if (n > 0) HorizontalDivider()
+                StemRow(st.icon, st.name, st.desc, on[st.idx]) { v ->
+                    vm.setAi(on.toMutableList().also { it[st.idx] = v })
+                }
+            }
+        }
+    }
+    Text("Brzi odabir", fontWeight = FontWeight.SemiBold)
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(presets) { (name, st) ->
+            FilterChip(selected = on == st, onClick = { vm.setAi(st) }, label = { Text(name) })
+        }
+    }
+}
+
+@Composable
+fun AiSeparateCard(vm: MainViewModel) {
+    val busy = vm.aiBusyId
+    Card {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("AI razdvajanje", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Čisto odvaja vokal, bubnjeve, bas i ostale instrumente. Pjesma se razdvaja samo jednom i to traje nekoliko minuta. " +
+                    "Prvi put se skida AI model od 98 MB. Dok traje, drži aplikaciju otvorenom.",
+                style = MaterialTheme.typography.bodyMedium
+            )
+            if (busy != null) {
+                Text(vm.aiStatus, fontWeight = FontWeight.SemiBold)
+                LinearProgressIndicator(progress = { vm.aiProgress / 100f }, modifier = Modifier.fillMaxWidth())
+                TextButton(onClick = { vm.cancelSeparation() }) { Text("Prekini") }
+            } else {
+                Button(onClick = { vm.separateCurrent() }) {
+                    Icon(Icons.Filled.AutoAwesome, null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Razdvoji ovu pjesmu")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun QuickInstruments() {
     val ctx = LocalContext.current
     val on = remember { mutableStateListOf(*Stems.on.toTypedArray()) }
     fun apply(values: List<Boolean>) {
         values.forEachIndexed { i, v -> Stems.on[i] = v; on[i] = v }
         Stems.save(ctx)
     }
-    val all = List(Stems.COUNT) { true }
     fun only(vararg idx: Int) = List(Stems.COUNT) { it in idx }
     fun without(vararg idx: Int) = List(Stems.COUNT) { it !in idx }
     val presets: List<Pair<String, List<Boolean>>> = listOf(
-        "Sve" to all,
-        "Bez vokala (karaoke)" to without(Stems.VOCAL),
+        "Sve" to List(Stems.COUNT) { true },
+        "Bez vokala" to without(Stems.VOCAL),
         "Samo vokal" to only(Stems.VOCAL),
-        "Samo gitara" to only(Stems.GUITAR),
-        "Samo bas gitara" to only(Stems.BASS),
         "Samo bubnjevi" to only(Stems.KICK, Stems.SNARE, Stems.CYMBALS),
-        "Bez bubnjeva" to without(Stems.KICK, Stems.SNARE, Stems.CYMBALS),
-        "Bez bas gitare" to without(Stems.BASS),
-        "Vokal i gitara" to only(Stems.VOCAL, Stems.GUITAR)
+        "Bez bas gitare" to without(Stems.BASS)
     )
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        ScreenTitle("Instrumenti")
-        Text(
-            "Svaki instrument pališ i gasiš zasebno, u bilo kojoj kombinaciji. Promjena se čuje odmah.",
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Card {
-            Column(Modifier.padding(vertical = 4.dp)) {
-                stemList.forEachIndexed { n, st ->
-                    if (n > 0) HorizontalDivider()
-                    StemRow(st.icon, st.name, st.desc, on[st.idx]) { v ->
-                        apply(on.toList().toMutableList().also { it[st.idx] = v })
-                    }
+    Text("Brzo razdvajanje (bez AI-ja, približno)", fontWeight = FontWeight.SemiBold)
+    Card {
+        Column(Modifier.padding(vertical = 4.dp)) {
+            stemList.forEachIndexed { n, st ->
+                if (n > 0) HorizontalDivider()
+                StemRow(st.icon, st.name, st.desc, on[st.idx]) { v ->
+                    apply(on.toList().toMutableList().also { it[st.idx] = v })
                 }
             }
         }
-        Text("Brzi odabir", fontWeight = FontWeight.SemiBold)
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(presets) { (name, st) ->
-                FilterChip(selected = on.toList() == st, onClick = { apply(st) }, label = { Text(name) })
-            }
-        }
-        Card {
-            Text(
-                "Zvuk se rastavlja na 2049 frekvencija. Svaka se dodjeljuje instrumentu po visini tona, " +
-                    "po tome je li udarac ili trajni ton (HPSS), je li u sredini ili sa strane stereo slike, " +
-                    "a ton bas gitare se prati zajedno s njegovim višim harmonicima. " +
-                    "Najbolje radi na stereo studijskim snimkama. Instrumenti koji sviraju iste tonove " +
-                    "(npr. gitara i klavir) ne mogu se potpuno razdvojiti, pa se isključeni instrument ponekad još tiho čuje.",
-                Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium
-            )
+    }
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(presets) { (name, st) ->
+            FilterChip(selected = on.toList() == st, onClick = { apply(st) }, label = { Text(name) })
         }
     }
 }

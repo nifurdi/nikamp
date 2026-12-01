@@ -1,6 +1,10 @@
 package hr.mojplayer
 
 import android.app.Application
+import android.content.Context
+import android.os.PowerManager
+import androidx.media3.common.MimeTypes
+import kotlinx.coroutines.CancellationException
 import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -116,10 +120,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun toItem(t: Track): MediaItem {
-        val uri = Uri.fromFile(File(t.file))
+        val ai = Separator.hasStems(getApplication(), t.id)
+        val uri = if (ai) stemsUri(t.id) else Uri.fromFile(File(t.file))
         return MediaItem.Builder()
             .setMediaId(t.id)
             .setUri(uri)
+            .setMimeType(if (ai) MimeTypes.AUDIO_WAV else null)
             .setRequestMetadata(MediaItem.RequestMetadata.Builder().setMediaUri(uri).build())
             .setMediaMetadata(MediaMetadata.Builder().setTitle(t.title).setArtist(t.artist).build())
             .build()
@@ -189,7 +195,87 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         controller?.let { c ->
             for (i in c.mediaItemCount - 1 downTo 0) if (c.getMediaItemAt(i).mediaId == t.id) c.removeMediaItem(i)
         }
+        Separator.deleteStems(getApplication(), t.id)
         lib.delete(t)
+    }
+
+    // ---- AI razdvajanje ----
+    var stemsVersion by mutableIntStateOf(0)
+        private set
+    var aiVersion by mutableIntStateOf(0)
+        private set
+    var aiBusyId by mutableStateOf<String?>(null)
+        private set
+    var aiStatus by mutableStateOf("")
+        private set
+    var aiProgress by mutableIntStateOf(0)
+        private set
+    private var aiJob: Job? = null
+
+    fun hasStems(id: String?): Boolean = id != null && Separator.hasStems(getApplication(), id)
+
+    fun separateCurrent() {
+        val id = nowId ?: run { message = "Prvo pusti pjesmu"; return }
+        val t = lib.tracks.find { it.id == id } ?: run { message = "Ova pjesma nije u tvojim pjesmama"; return }
+        if (aiBusyId != null) return
+        val ctx = getApplication<Application>()
+        aiBusyId = id
+        aiStatus = "Pripremam…"
+        aiProgress = 0
+        aiJob = viewModelScope.launch {
+            val pm = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager
+            val wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "nikamp:razdvajanje")
+            wl.acquire(2 * 60 * 60 * 1000L)
+            try {
+                if (!Separator.hasModel(ctx)) {
+                    aiStatus = "Skidam AI model (98 MB, samo prvi put)"
+                    Separator.downloadModel(ctx) { p -> viewModelScope.launch { aiProgress = p } }
+                }
+                Separator.separate(ctx, t) { st, p -> viewModelScope.launch { aiStatus = st; aiProgress = p } }
+                stemsVersion++
+                swapToStems(t)
+                message = "Razdvojeno! Sad možeš paliti i gasiti instrumente."
+            } catch (e: CancellationException) {
+                message = "Razdvajanje prekinuto"
+            } catch (e: OutOfMemoryError) {
+                message = "Mobitel nema dovoljno memorije za AI razdvajanje"
+            } catch (e: Throwable) {
+                message = "Razdvajanje nije uspjelo: ${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                if (wl.isHeld) wl.release()
+                aiBusyId = null
+                aiStatus = ""
+                aiProgress = 0
+            }
+        }
+    }
+
+    fun cancelSeparation() {
+        aiJob?.cancel()
+    }
+
+    private fun swapToStems(t: Track) {
+        val c = controller ?: return
+        for (i in 0 until c.mediaItemCount) {
+            if (c.getMediaItemAt(i).mediaId == t.id) {
+                val isCur = i == c.currentMediaItemIndex
+                val p = c.currentPosition
+                val was = c.isPlaying
+                c.replaceMediaItem(i, toItem(t))
+                if (isCur) {
+                    c.seekTo(i, p)
+                    if (was) c.play()
+                }
+            }
+        }
+    }
+
+    fun setAi(values: List<Boolean>) {
+        values.forEachIndexed { i, v -> AiStems.on[i] = v }
+        AiStems.save(getApplication())
+        aiVersion++
+        // isprazni međuspremnik da se promjena čuje odmah
+        controller?.let { c -> if (hasStems(nowId)) c.seekTo(c.currentPosition) }
     }
 
     fun importAll(uris: List<Uri>) {
@@ -310,6 +396,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     init {
+        AiStems.load(app)
         checkUpdate(false)
     }
 }

@@ -24,6 +24,9 @@ object Stems {
 
     val on = BooleanArray(COUNT) { true }
 
+    /** true dok svira pjesma razdvojena AI-jem: tada se zvuk ne dira. */
+    @Volatile var bypass = false
+
     fun load(ctx: Context) {
         val p = ctx.getSharedPreferences("stems2", Context.MODE_PRIVATE)
         for (i in 0 until COUNT) on[i] = p.getBoolean("s$i", true)
@@ -178,6 +181,12 @@ class StemProcessor : BaseAudioProcessor() {
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
+        if (Stems.bypass) {
+            val out = replaceOutputBuffer(inputBuffer.remaining())
+            out.put(inputBuffer)
+            out.flip()
+            return
+        }
         val frameBytes = 2 * channels
         val frames = inputBuffer.remaining() / frameBytes
         if (frames == 0) { inputBuffer.position(inputBuffer.limit()); return }

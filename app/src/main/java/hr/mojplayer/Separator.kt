@@ -1,0 +1,318 @@
+package hr.mojplayer
+
+import ai.onnxruntime.OnnxTensor
+import ai.onnxruntime.OrtEnvironment
+import ai.onnxruntime.OrtSession
+import android.content.Context
+import android.media.AudioFormat
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.os.Build
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.FloatBuffer
+import kotlin.coroutines.coroutineContext
+
+/** Uključeni dijelovi pjesme razdvojene AI-jem. Redoslijed je redoslijed modela. */
+object AiStems {
+    const val DRUMS = 0
+    const val BASS = 1
+    const val OTHER = 2
+    const val VOCALS = 3
+    const val COUNT = 4
+
+    val on = BooleanArray(COUNT) { true }
+
+    fun load(ctx: Context) {
+        val p = ctx.getSharedPreferences("aistems", Context.MODE_PRIVATE)
+        for (i in 0 until COUNT) on[i] = p.getBoolean("s$i", true)
+    }
+
+    fun save(ctx: Context) {
+        val e = ctx.getSharedPreferences("aistems", Context.MODE_PRIVATE).edit()
+        for (i in 0 until COUNT) e.putBoolean("s$i", on[i])
+        e.apply()
+    }
+}
+
+/**
+ * AI razdvajanje instrumenata (HT-Demucs, Meta, MIT licenca) na samom mobitelu.
+ * Pjesma se razdvoji jednom na bubnjeve, bas, ostalo i vokal i spremi;
+ * poslije se dijelovi pale i gase trenutno.
+ */
+object Separator {
+    const val MODEL_URL = "https://github.com/nifurdi/nikamp/releases/download/model-4/htdemucs_small.onnx"
+    const val MODEL_SIZE = 98_219_251L
+    const val SR = 44100
+    const val SEG = 343_980
+    const val FRAME_BYTES = AiStems.COUNT * 2 * 2   // 4 dijela × 2 kanala × 16 bita
+
+    fun modelFile(ctx: Context) = File(File(ctx.filesDir, "models").apply { mkdirs() }, "htdemucs_small.onnx")
+    fun hasModel(ctx: Context) = modelFile(ctx).length() == MODEL_SIZE
+    private fun stemsDir(ctx: Context) = File(ctx.filesDir, "stems").apply { mkdirs() }
+    private fun safe(id: String) = Integer.toHexString(id.hashCode()) + "_" + id.length
+    fun stemsFile(ctx: Context, trackId: String) = File(stemsDir(ctx), safe(trackId) + ".pcm")
+    fun hasStems(ctx: Context, trackId: String) = stemsFile(ctx, trackId).exists()
+    fun deleteStems(ctx: Context, trackId: String) { stemsFile(ctx, trackId).delete() }
+
+    /** Briše najstarije razdvojene pjesme ako zauzimaju više od ~1,5 GB. */
+    fun trimCache(ctx: Context, keepId: String?) {
+        val keep = keepId?.let { stemsFile(ctx, it).name }
+        val files = stemsDir(ctx).listFiles { f -> f.name.endsWith(".pcm") }?.sortedBy { it.lastModified() } ?: return
+        var total = files.sumOf { it.length() }
+        for (f in files) {
+            if (total <= 1_500_000_000L) break
+            if (f.name == keep) continue
+            total -= f.length(); f.delete()
+        }
+    }
+
+    suspend fun downloadModel(ctx: Context, onProgress: (Int) -> Unit) = withContext(Dispatchers.IO) {
+        val f = modelFile(ctx)
+        val tmp = File(f.parentFile, f.name + ".part")
+        var url = URL(MODEL_URL)
+        var c = url.openConnection() as HttpURLConnection
+        for (i in 0 until 6) {
+            c.connectTimeout = 15000
+            c.readTimeout = 60000
+            c.instanceFollowRedirects = false
+            c.setRequestProperty("User-Agent", "nikamp")
+            if (c.responseCode in 300..399) {
+                val loc = c.getHeaderField("Location") ?: break
+                c.disconnect()
+                url = URL(url, loc)
+                c = url.openConnection() as HttpURLConnection
+            } else break
+        }
+        try {
+            if (c.responseCode !in 200..299) throw IOException("HTTP ${c.responseCode}")
+            c.inputStream.use { inp ->
+                tmp.outputStream().use { out ->
+                    val buf = ByteArray(256 * 1024)
+                    var done = 0L
+                    var last = -1
+                    while (true) {
+                        coroutineContext.ensureActive()
+                        val n = inp.read(buf)
+                        if (n < 0) break
+                        out.write(buf, 0, n)
+                        done += n
+                        val p = (done * 100 / MODEL_SIZE).toInt().coerceAtMost(100)
+                        if (p != last) { last = p; onProgress(p) }
+                    }
+                }
+            }
+            if (tmp.length() != MODEL_SIZE) throw IOException("Model nije cijeli skinut")
+            if (!tmp.renameTo(f)) throw IOException("Spremanje modela nije uspjelo")
+        } finally {
+            c.disconnect()
+            tmp.delete()
+        }
+    }
+
+    /** Razdvaja pjesmu i sprema dijelove. onProgress(opis, postotak). */
+    suspend fun separate(ctx: Context, track: Track, onProgress: (String, Int) -> Unit) = withContext(Dispatchers.Default) {
+        onProgress("Čitam pjesmu", 0)
+        val pcm = decode(track.file)               // stereo, 44,1 kHz, isprepleteno
+        val total = pcm.size / 2
+        if (total == 0) throw IOException("Pjesma je prazna")
+        coroutineContext.ensureActive()
+
+        onProgress("Učitavam AI model", 0)
+        val env = OrtEnvironment.getEnvironment()
+        val opts = OrtSession.SessionOptions()
+        opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+        opts.setIntraOpNumThreads(Runtime.getRuntime().availableProcessors().coerceIn(1, 4))
+        val outFile = stemsFile(ctx, track.id)
+        val part = File(outFile.parentFile, outFile.name + ".part")
+        try {
+            env.createSession(modelFile(ctx).absolutePath, opts).use { session ->
+                val overlap = SEG / 4
+                val stride = SEG - overlap
+                val nChunks = maxOf(1, (total + stride - 1) / stride)
+                val window = FloatArray(SEG) { 1f }
+                for (i in 0 until overlap) {
+                    val v = i.toFloat() / (overlap - 1)
+                    window[i] = v
+                    window[SEG - 1 - i] = v
+                }
+                val acc = Array(AiStems.COUNT * 2) { FloatArray(SEG) }
+                val wsum = FloatArray(SEG)
+                val input = FloatArray(2 * SEG)
+                val shape = longArrayOf(1, 2, SEG.toLong())
+                val outBuf = ByteBuffer.allocate(SEG * FRAME_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+
+                FileOutputStream(part).use { fos ->
+                    val ch = fos.channel
+                    for (i in 0 until nChunks) {
+                        coroutineContext.ensureActive()
+                        onProgress("Razdvajam (${i + 1}/$nChunks)", i * 100 / nChunks)
+                        val start = i * stride
+                        val end = minOf(start + SEG, total)
+                        val clen = end - start
+                        for (t in 0 until SEG) {
+                            if (t < clen) {
+                                input[t] = pcm[2 * (start + t)] / 32768f
+                                input[SEG + t] = pcm[2 * (start + t) + 1] / 32768f
+                            } else {
+                                input[t] = 0f; input[SEG + t] = 0f
+                            }
+                        }
+                        OnnxTensor.createTensor(env, FloatBuffer.wrap(input), shape).use { x ->
+                            session.run(mapOf("mix" to x)).use { res ->
+                                val y = (res.get(0) as OnnxTensor).floatBuffer   // [1, 4, 2, SEG]
+                                for (sc in 0 until AiStems.COUNT * 2) {
+                                    val base = sc * SEG
+                                    val a = acc[sc]
+                                    for (t in 0 until clen) a[t] += y.get(base + t) * window[t]
+                                }
+                                for (t in 0 until clen) wsum[t] += window[t]
+                            }
+                        }
+                        // dio [0, fin) više neće dobiti doprinose: zapiši ga
+                        val fin = if (i == nChunks - 1) clen else minOf(stride, clen)
+                        outBuf.clear()
+                        for (t in 0 until fin) {
+                            val w = if (wsum[t] > 1e-8f) wsum[t] else 1e-8f
+                            for (sc in 0 until AiStems.COUNT * 2) {
+                                val v = acc[sc][t] / w * 32767f
+                                outBuf.putShort((if (v > 32767f) 32767f else if (v < -32768f) -32768f else v).toInt().toShort())
+                            }
+                        }
+                        outBuf.flip()
+                        while (outBuf.hasRemaining()) ch.write(outBuf)
+                        for (a in acc) {
+                            System.arraycopy(a, stride, a, 0, SEG - stride)
+                            java.util.Arrays.fill(a, SEG - stride, SEG, 0f)
+                        }
+                        System.arraycopy(wsum, stride, wsum, 0, SEG - stride)
+                        java.util.Arrays.fill(wsum, SEG - stride, SEG, 0f)
+                    }
+                }
+            }
+            if (!part.renameTo(outFile)) throw IOException("Spremanje nije uspjelo")
+            onProgress("Gotovo", 100)
+        } finally {
+            part.delete()
+            opts.close()
+        }
+        trimCache(ctx, track.id)
+    }
+
+    // ---------- dekodiranje pjesme u 16-bitni stereo na 44,1 kHz ----------
+
+    private class Pcm(initial: Int) {
+        var data = ShortArray(maxOf(initial, 1 shl 16))
+        var size = 0
+        fun add(l: Short, r: Short) {
+            if (size + 2 > data.size) data = data.copyOf(data.size * 2)
+            data[size++] = l; data[size++] = r
+        }
+    }
+
+    private fun decode(path: String): ShortArray {
+        val ex = MediaExtractor()
+        ex.setDataSource(path)
+        var ti = -1
+        var fmt: MediaFormat? = null
+        for (i in 0 until ex.trackCount) {
+            val f = ex.getTrackFormat(i)
+            if (f.getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true) { ti = i; fmt = f; break }
+        }
+        if (ti < 0 || fmt == null) { ex.release(); throw IOException("Nema zvuka u datoteci") }
+        ex.selectTrack(ti)
+        val mime = fmt.getString(MediaFormat.KEY_MIME)!!
+        var sr = fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+        var chans = fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+        val durUs = if (fmt.containsKey(MediaFormat.KEY_DURATION)) fmt.getLong(MediaFormat.KEY_DURATION) else 0L
+        val pcm = Pcm(((durUs / 1_000_000.0) * sr * 2 * 1.02).toInt().coerceAtMost(120_000_000))
+        var isFloat = false
+        val codec = MediaCodec.createDecoderByType(mime)
+        try {
+            codec.configure(fmt, null, null, 0)
+            codec.start()
+            val info = MediaCodec.BufferInfo()
+            var inDone = false
+            var outDone = false
+            while (!outDone) {
+                if (!inDone) {
+                    val ii = codec.dequeueInputBuffer(10_000)
+                    if (ii >= 0) {
+                        val buf = codec.getInputBuffer(ii)!!
+                        val n = ex.readSampleData(buf, 0)
+                        if (n < 0) {
+                            codec.queueInputBuffer(ii, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            inDone = true
+                        } else {
+                            codec.queueInputBuffer(ii, 0, n, ex.sampleTime, 0)
+                            ex.advance()
+                        }
+                    }
+                }
+                val oi = codec.dequeueOutputBuffer(info, 10_000)
+                if (oi >= 0) {
+                    val ob = codec.getOutputBuffer(oi)!!
+                    ob.position(info.offset)
+                    ob.limit(info.offset + info.size)
+                    ob.order(ByteOrder.nativeOrder())
+                    if (isFloat) {
+                        val fb = ob.asFloatBuffer()
+                        val frames = fb.remaining() / chans
+                        for (f in 0 until frames) {
+                            val l = fb.get(f * chans)
+                            val r = if (chans > 1) fb.get(f * chans + 1) else l
+                            pcm.add((l.coerceIn(-1f, 1f) * 32767f).toInt().toShort(), (r.coerceIn(-1f, 1f) * 32767f).toInt().toShort())
+                        }
+                    } else {
+                        val sb = ob.asShortBuffer()
+                        val frames = sb.remaining() / chans
+                        for (f in 0 until frames) {
+                            val l = sb.get(f * chans)
+                            val r = if (chans > 1) sb.get(f * chans + 1) else l
+                            pcm.add(l, r)
+                        }
+                    }
+                    codec.releaseOutputBuffer(oi, false)
+                    if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) outDone = true
+                } else if (oi == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    val of = codec.outputFormat
+                    sr = of.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                    chans = of.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                    isFloat = Build.VERSION.SDK_INT >= 24 && of.containsKey(MediaFormat.KEY_PCM_ENCODING) &&
+                        of.getInteger(MediaFormat.KEY_PCM_ENCODING) == AudioFormat.ENCODING_PCM_FLOAT
+                }
+            }
+        } finally {
+            try { codec.stop() } catch (_: Exception) {}
+            codec.release()
+            ex.release()
+        }
+        val raw = if (pcm.size == pcm.data.size) pcm.data else pcm.data.copyOf(pcm.size)
+        return if (sr == SR) raw else resample(raw, sr)
+    }
+
+    private fun resample(x: ShortArray, sr: Int): ShortArray {
+        val n = x.size / 2
+        val m = (n.toLong() * SR / sr).toInt()
+        val y = ShortArray(m * 2)
+        val step = sr.toDouble() / SR
+        for (i in 0 until m) {
+            val pos = i * step
+            val j = pos.toInt().coerceAtMost(n - 1)
+            val j2 = (j + 1).coerceAtMost(n - 1)
+            val fr = (pos - j).toFloat()
+            y[2 * i] = (x[2 * j] * (1 - fr) + x[2 * j2] * fr).toInt().toShort()
+            y[2 * i + 1] = (x[2 * j + 1] * (1 - fr) + x[2 * j2 + 1] * fr).toInt().toShort()
+        }
+        return y
+    }
+}
