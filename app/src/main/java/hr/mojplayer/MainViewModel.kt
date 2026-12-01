@@ -60,6 +60,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var importing by mutableStateOf(false)
         private set
 
+    // ---- ažuriranje ----
+    var update by mutableStateOf<Updater.Release?>(null)
+        private set
+    var updateProgress by mutableStateOf<Int?>(null)
+        private set
+    private var updateFile: File? = null
+
     private var poll: Job? = null
     private val listener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) = sync(player)
@@ -266,5 +273,43 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
             message = "Skinuto pjesama: $ok od ${list.size}"
         }
+    }
+
+    fun checkUpdate(manual: Boolean) {
+        viewModelScope.launch {
+            try {
+                update = Updater.check(getApplication())
+                if (manual && update == null) message = "Imaš najnoviju verziju"
+            } catch (e: Exception) {
+                if (manual) message = "Provjera nije uspjela, provjeri internet"
+            }
+        }
+    }
+
+    fun startUpdate() {
+        val r = update ?: return
+        val ctx = getApplication<Application>()
+        val ready = updateFile
+        if (ready != null && ready.exists()) {
+            if (!Updater.install(ctx, ready)) message = "Uključi „Dopusti iz ovog izvora” za nikamp, vrati se i ponovno dodirni Ažuriraj"
+            return
+        }
+        if (updateProgress != null) return
+        updateProgress = 0
+        viewModelScope.launch {
+            try {
+                val f = Updater.download(ctx, r) { p -> viewModelScope.launch { if (updateProgress != null) updateProgress = p } }
+                updateFile = f
+                updateProgress = null
+                if (!Updater.install(ctx, f)) message = "Uključi „Dopusti iz ovog izvora” za nikamp, vrati se i ponovno dodirni Ažuriraj"
+            } catch (e: Exception) {
+                updateProgress = null
+                message = "Skidanje nove verzije nije uspjelo"
+            }
+        }
+    }
+
+    init {
+        checkUpdate(false)
     }
 }

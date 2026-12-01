@@ -80,6 +80,7 @@ fun App(vm: MainViewModel) {
     )
     Scaffold(
         snackbarHost = { SnackbarHost(snack) },
+        topBar = { vm.update?.let { UpdateBanner(vm, it) } },
         bottomBar = {
             Column {
                 if (vm.nowId != null) NowPlaying(vm)
@@ -101,6 +102,24 @@ fun App(vm: MainViewModel) {
                 2 -> PlaylistsScreen(vm)
                 3 -> SoundScreen()
                 else -> InstrumentsScreen()
+            }
+        }
+    }
+}
+
+@Composable
+fun UpdateBanner(vm: MainViewModel, r: Updater.Release) {
+    Surface(color = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary) {
+        Row(
+            Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Nova verzija nikamp (${r.version}) je spremna", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+            val p = vm.updateProgress
+            if (p != null) {
+                Text("$p%", fontWeight = FontWeight.SemiBold)
+            } else {
+                FilledTonalButton(onClick = { vm.startUpdate() }) { Text("Ažuriraj") }
             }
         }
     }
@@ -185,7 +204,10 @@ fun NowPlaying(vm: MainViewModel) {
 fun SearchScreen(vm: MainViewModel) {
     val focus = LocalFocusManager.current
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        ScreenTitle("Traži glazbu", Modifier.padding(top = 12.dp, bottom = 8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 12.dp, bottom = 8.dp)) {
+            ScreenTitle("Traži glazbu", Modifier.weight(1f))
+            IconButton(onClick = { vm.checkUpdate(true) }) { Icon(Icons.Filled.SystemUpdate, "Provjeri ima li nova verzija") }
+        }
         OutlinedTextField(
             value = vm.query, onValueChange = { vm.query = it },
             modifier = Modifier.fillMaxWidth(), singleLine = true,
@@ -555,59 +577,67 @@ fun EqControls(eq: android.media.audiofx.Equalizer, s: EqSettings, update: (EqSe
 
 // ---------------- instrumenti ----------------
 
+private data class StemInfo(val idx: Int, val icon: ImageVector, val name: String, val desc: String)
+
+private val stemList = listOf(
+    StemInfo(Stems.VOCAL, Icons.Filled.Mic, "Vokal", "Pjevač, 200 Hz – 4,5 kHz, sredina"),
+    StemInfo(Stems.GUITAR, Icons.Filled.MusicNote, "Gitara", "Gitare i ostali instrumenti, 80 Hz – 8 kHz"),
+    StemInfo(Stems.BASS, Icons.Filled.GraphicEq, "Bas gitara", "Duboki trajni tonovi, 35–250 Hz"),
+    StemInfo(Stems.KICK, Icons.Filled.Album, "Bas bubanj", "Duboki udarci, 35–120 Hz"),
+    StemInfo(Stems.SNARE, Icons.Filled.Adjust, "Doboš", "Mali bubanj, 150–320 Hz i 1,8–6 kHz"),
+    StemInfo(Stems.CYMBALS, Icons.Filled.BlurOn, "Činele i hi-hat", "Visoki udarci, iznad 5 kHz")
+)
+
 @Composable
 fun InstrumentsScreen() {
     val ctx = LocalContext.current
-    var v by remember { mutableStateOf(Stems.vocal) }
-    var g by remember { mutableStateOf(Stems.guitar) }
-    var b by remember { mutableStateOf(Stems.bass) }
-    var d by remember { mutableStateOf(Stems.drums) }
-    val apply: (Boolean, Boolean, Boolean, Boolean) -> Unit = { nv, ng, nb, nd ->
-        Stems.set(nv, ng, nb, nd)
+    val on = remember { mutableStateListOf(*Stems.on.toTypedArray()) }
+    fun apply(values: List<Boolean>) {
+        values.forEachIndexed { i, v -> Stems.on[i] = v; on[i] = v }
         Stems.save(ctx)
-        v = nv; g = ng; b = nb; d = nd
     }
+    val all = List(Stems.COUNT) { true }
+    fun only(vararg idx: Int) = List(Stems.COUNT) { it in idx }
+    fun without(vararg idx: Int) = List(Stems.COUNT) { it !in idx }
     val presets: List<Pair<String, List<Boolean>>> = listOf(
-        "Sve" to listOf(true, true, true, true),
-        "Bez vokala (karaoke)" to listOf(false, true, true, true),
-        "Samo vokal" to listOf(true, false, false, false),
-        "Samo gitara" to listOf(false, true, false, false),
-        "Samo bubnjevi" to listOf(false, false, false, true),
-        "Samo bas" to listOf(false, false, true, false),
-        "Bez basa" to listOf(true, true, false, true),
-        "Bez bubnjeva" to listOf(true, true, true, false)
+        "Sve" to all,
+        "Bez vokala (karaoke)" to without(Stems.VOCAL),
+        "Samo vokal" to only(Stems.VOCAL),
+        "Samo gitara" to only(Stems.GUITAR),
+        "Samo bas gitara" to only(Stems.BASS),
+        "Samo bubnjevi" to only(Stems.KICK, Stems.SNARE, Stems.CYMBALS),
+        "Bez bubnjeva" to without(Stems.KICK, Stems.SNARE, Stems.CYMBALS),
+        "Bez bas gitare" to without(Stems.BASS),
+        "Vokal i gitara" to only(Stems.VOCAL, Stems.GUITAR)
     )
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         ScreenTitle("Instrumenti")
         Text(
-            "Uključi ili isključi dijelove pjesme. Promjena se čuje odmah, dok pjesma svira.",
+            "Svaki instrument pališ i gasiš zasebno, u bilo kojoj kombinaciji. Promjena se čuje odmah.",
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Card {
             Column(Modifier.padding(vertical = 4.dp)) {
-                StemRow(Icons.Filled.Mic, "Vokal", "Pjevač", v) { apply(it, g, b, d) }
-                HorizontalDivider()
-                StemRow(Icons.Filled.MusicNote, "Gitara i ostali instrumenti", "Gitare, klavijature, gudači", g) { apply(v, it, b, d) }
-                HorizontalDivider()
-                StemRow(Icons.Filled.GraphicEq, "Bas", "Bas gitara i duboki tonovi", b) { apply(v, g, it, d) }
-                HorizontalDivider()
-                StemRow(Icons.Filled.Album, "Bubnjevi", "Udarci, činele", d) { apply(v, g, b, it) }
+                stemList.forEachIndexed { n, st ->
+                    if (n > 0) HorizontalDivider()
+                    StemRow(st.icon, st.name, st.desc, on[st.idx]) { v ->
+                        apply(on.toList().toMutableList().also { it[st.idx] = v })
+                    }
+                }
             }
         }
         Text("Brzi odabir", fontWeight = FontWeight.SemiBold)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(presets) { (name, st) ->
-                FilterChip(
-                    selected = listOf(v, g, b, d) == st,
-                    onClick = { apply(st[0], st[1], st[2], st[3]) },
-                    label = { Text(name) }
-                )
+                FilterChip(selected = on.toList() == st, onClick = { apply(st) }, label = { Text(name) })
             }
         }
         Card {
             Text(
-                "Razdvajanje radi trenutno i ne troši dodatnu bateriju kad je sve uključeno. " +
-                    "Rezultat je približan: najbolje radi na stereo snimkama, a dijelovi instrumenata mogu se malo čuti i kad su isključeni.",
+                "Zvuk se rastavlja na 1025 frekvencija i svaka se dodjeljuje instrumentu po visini tona, " +
+                    "po tome je li udarac ili trajni ton i je li u sredini ili sa strane stereo slike. " +
+                    "Najbolje radi na stereo studijskim snimkama. Instrumenti koji sviraju iste tonove " +
+                    "(npr. gitara i klavir) ne mogu se potpuno razdvojiti, pa se isključeni instrument ponekad još tiho čuje.",
                 Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium
             )
         }
