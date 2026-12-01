@@ -7,19 +7,14 @@ Android aplikacija za slušanje glazbe:
 - **svira uz ugašen zaslon**: kontrole su u obavijesti i na zaključanom zaslonu, a postoji i timer za spavanje
 - glazbu koju već imaš na mobitelu možeš dodati gumbom „S mobitela”
 
-Pretraga radi preko Jamenda, zbirke od oko pola milijuna besplatnih pjesama nezavisnih izvođača (Creative Commons). Poznate pjesme s radija ondje uglavnom nisu dostupne jer nisu besplatne.
+Pretraga radi preko Internet Archivea (archive.org), goleme besplatne arhive glazbe. Ne treba ni registracija ni ključ.
+Traži samo legalnu besplatnu glazbu (Creative Commons, netlabel izdanja, dopuštene snimke koncerata), pa poznate pjesme s radija uglavnom nisu dostupne.
+
+**Najlakše: skini gotovu aplikaciju na mobitel:** https://github.com/nifurdi/nikamp/releases/latest (datoteka nikamp.apk)
 
 ---
 
-## 1. Nabavi besplatni Jamendo ključ (5 minuta)
-
-1. Otvori **https://devportal.jamendo.com** i registriraj se (besplatno).
-2. Napravi novu aplikaciju („Create a new app”): za ime upiši npr. *nikamp*, a za web-stranicu bilo što, npr. `http://localhost`.
-3. Dobit ćeš **Client ID**, kratki niz slova i brojeva. Zapiši ga.
-
-Ključ upisuješ u aplikaciju kad je prvi put otvoriš. Kasnije ga možeš promijeniti ikonom zupčanika na kartici Traži.
-
-## 2. Napravi aplikaciju na računalu
+## 1. (Neobavezno) Napravi aplikaciju sam na računalu
 
 1. Instaliraj **Android Studio** (besplatno): https://developer.android.com/studio
 2. Raspakiraj `nikamp.zip` u neku mapu.
@@ -29,7 +24,7 @@ Ključ upisuješ u aplikaciju kad je prvi put otvoriš. Kasnije ga možeš promi
 5. U izborniku odaberi **Build → Build App Bundle(s) / APK(s) → Build APK(s)**.
 6. Kad završi, klikni **locate** u obavijesti dolje desno. Tamo je datoteka `app-debug.apk`.
 
-## 3. Instaliraj na mobitel
+## 2. Instaliraj na mobitel
 
 **Najlakše:** pošalji `app-debug.apk` na mobitel (USB kabelom, mailom ili preko Google Drivea) i otvori je na mobitelu.
 Mobitel će pitati smiješ li instalirati aplikacije iz tog izvora. Dopusti, pa dodirni Instaliraj.
@@ -37,7 +32,7 @@ Mobitel će pitati smiješ li instalirati aplikacije iz tog izvora. Dopusti, pa 
 **Druga mogućnost:** spoji mobitel USB kabelom, uključi „Otklanjanje pogrešaka putem USB-a” u opcijama za razvojne programere
 i u Android Studiju klikni zeleni ▶ (Run).
 
-## 4. Ako glazba stane kad ugasiš zaslon
+## 3. Ako glazba stane kad ugasiš zaslon
 
 Neki mobiteli (Xiaomi, Huawei, Samsung, Oppo) agresivno gase aplikacije radi štednje baterije.
 Otvori **Postavke → Aplikacije → nikamp → Baterija** i odaberi **Bez ograničenja**.
@@ -46,4 +41,4 @@ Sama aplikacija dok je zaslon ugašen ne crta ništa i ne koristi internet, nego
 ---
 
 Tehnički: Kotlin, Jetpack Compose, Media3 ExoPlayer + MediaSessionService, android.media.audiofx Equalizer/BassBoost,
-Jamendo API v3. Najmanja podržana verzija je Android 8.0.
+Internet Archive API. Najmanja podržana verzija je Android 8.0.

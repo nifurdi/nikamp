@@ -28,51 +28,91 @@ data class Track(
 
 data class Playlist(val id: String, val name: String, val ids: List<String>)
 
-data class JamTrack(
-    val id: String,
-    val name: String,
-    val artist: String,
-    val duration: Int,
-    val download: String,
-    val license: String
-)
+data class IaItem(val id: String, val title: String, val creator: String)
 
-/** Pretraga besplatne glazbe (Jamendo, Creative Commons). */
-object Jamendo {
-    suspend fun search(clientId: String, query: String): List<JamTrack> = withContext(Dispatchers.IO) {
-        val enc = { s: String -> URLEncoder.encode(s, "UTF-8") }
-        val url = URL(
-            "https://api.jamendo.com/v3.0/tracks/?format=json&limit=40&audiodownload_allowed=true" +
-                "&client_id=" + enc(clientId) + "&search=" + enc(query)
-        )
-        val c = url.openConnection() as HttpURLConnection
+data class IaFile(
+    val itemId: String,
+    val name: String,
+    val title: String,
+    val artist: String,
+    val durationSec: Int,
+    val url: String
+) {
+    val key: String get() = "ia:$itemId/$name"
+}
+
+/**
+ * Pretraga besplatne glazbe na Internet Archiveu (archive.org), bez ikakvog ključa.
+ * Traži samo glazbu pod Creative Commons licencom, netlabel izdanja i dopuštene snimke koncerata.
+ */
+object FreeMusic {
+    private const val UA = "nikamp/1.0 (Android music player)"
+
+    private fun get(url: String): String {
+        val c = URL(url).openConnection() as HttpURLConnection
         c.connectTimeout = 15000
-        c.readTimeout = 20000
+        c.readTimeout = 25000
+        c.setRequestProperty("User-Agent", UA)
         try {
-            val body = (if (c.responseCode in 200..299) c.inputStream else c.errorStream)
-                ?.bufferedReader()?.use { it.readText() } ?: throw IOException("Nema odgovora")
-            val root = JSONObject(body)
-            val head = root.optJSONObject("headers")
-            if (head != null && head.optString("status") != "success") {
-                throw IOException(head.optString("error_message").ifBlank { "Neispravan ključ" })
-            }
-            val arr = root.optJSONArray("results") ?: JSONArray()
-            (0 until arr.length()).mapNotNull { i ->
-                val o = arr.getJSONObject(i)
-                val dl = o.optString("audiodownload")
-                if (dl.isBlank() || !o.optBoolean("audiodownload_allowed", true)) null
-                else JamTrack(
-                    id = o.optString("id"),
-                    name = o.optString("name"),
-                    artist = o.optString("artist_name"),
-                    duration = o.optInt("duration"),
-                    download = dl,
-                    license = o.optString("license_ccurl")
-                )
-            }
+            if (c.responseCode !in 200..299) throw IOException("HTTP ${c.responseCode}")
+            return c.inputStream.bufferedReader().use { it.readText() }
         } finally {
             c.disconnect()
         }
+    }
+
+    private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
+
+    private fun str(v: Any?): String = when (v) {
+        is JSONArray -> if (v.length() > 0) v.optString(0) else ""
+        null, JSONObject.NULL -> ""
+        else -> v.toString()
+    }
+
+    suspend fun search(query: String): List<IaItem> = withContext(Dispatchers.IO) {
+        val clean = query.replace(Regex("[^\\p{L}\\p{N} ]"), " ").trim().replace(Regex("\\s+"), " ")
+        if (clean.isEmpty()) return@withContext emptyList()
+        val q = "($clean) AND mediatype:(audio) AND " +
+            "(licenseurl:(*creativecommons*) OR collection:(netlabels) OR collection:(etree) OR collection:(opensource_audio))"
+        val url = "https://archive.org/advancedsearch.php?q=" + enc(q) +
+            "&fl%5B%5D=identifier&fl%5B%5D=title&fl%5B%5D=creator&rows=40&output=json"
+        val docs = JSONObject(get(url)).optJSONObject("response")?.optJSONArray("docs") ?: JSONArray()
+        (0 until docs.length()).map { i ->
+            val o = docs.getJSONObject(i)
+            IaItem(o.optString("identifier"), str(o.opt("title")).ifBlank { o.optString("identifier") }, str(o.opt("creator")))
+        }.filter { it.id.isNotBlank() }
+    }
+
+    private fun parseLen(v: String): Int {
+        if (v.contains(':')) {
+            return v.split(':').fold(0) { acc, p -> acc * 60 + (p.toDoubleOrNull()?.toInt() ?: 0) }
+        }
+        return v.toDoubleOrNull()?.toInt() ?: 0
+    }
+
+    suspend fun tracks(item: IaItem): List<IaFile> = withContext(Dispatchers.IO) {
+        val root = JSONObject(get("https://archive.org/metadata/" + enc(item.id)))
+        val files = root.optJSONArray("files") ?: JSONArray()
+        val all = (0 until files.length()).map { files.getJSONObject(it) }
+        val mp3 = all.filter { it.optString("format").contains("MP3", ignoreCase = true) }
+        val vbr = mp3.filter { it.optString("format") == "VBR MP3" }
+        val pick = if (vbr.isNotEmpty()) vbr else mp3
+        pick.map { o ->
+            val name = o.optString("name")
+            val path = name.split('/').joinToString("/") { enc(it).replace("+", "%20") }
+            Triple(
+                o.optString("track").substringBefore('/').trim().toIntOrNull() ?: Int.MAX_VALUE,
+                name,
+                IaFile(
+                    itemId = item.id,
+                    name = name,
+                    title = str(o.opt("title")).ifBlank { name.substringAfterLast('/').substringBeforeLast('.') },
+                    artist = str(o.opt("artist")).ifBlank { str(o.opt("creator")) }.ifBlank { item.creator }.ifBlank { "Nepoznat izvođač" },
+                    durationSec = parseLen(o.optString("length")),
+                    url = "https://archive.org/download/" + enc(item.id) + "/" + path
+                )
+            )
+        }.sortedWith(compareBy<Triple<Int, String, IaFile>>({ it.first }, { it.second })).map { it.third }
     }
 }
 
@@ -82,17 +122,12 @@ class Library(private val ctx: Context) {
     val playlists = mutableStateListOf<Playlist>()
     private val dir = File(ctx.filesDir, "music").apply { mkdirs() }
     private val dbFile = File(ctx.filesDir, "library.json")
-    private val prefs = ctx.getSharedPreferences("settings", Context.MODE_PRIVATE)
-
-    var clientId: String
-        get() = prefs.getString("jamendo", "") ?: ""
-        set(v) = prefs.edit().putString("jamendo", v.trim()).apply()
 
     init {
         load()
     }
 
-    fun has(jamId: String) = tracks.any { it.id == "jam_$jamId" }
+    fun has(key: String) = tracks.any { it.id == key }
 
     private fun load() {
         try {
@@ -140,15 +175,28 @@ class Library(private val ctx: Context) {
         }
     }
 
-    /** Skida pjesmu s Jamenda u aplikaciju. */
-    suspend fun download(t: JamTrack, onProgress: (Int) -> Unit) {
+    /** Skida besplatnu pjesmu u aplikaciju. */
+    suspend fun download(t: IaFile, onProgress: (Int) -> Unit) {
         val track = withContext(Dispatchers.IO) {
-            val f = File(dir, "jam_${t.id}.mp3")
-            val tmp = File(dir, "jam_${t.id}.part")
-            val c = URL(t.download).openConnection() as HttpURLConnection
-            c.connectTimeout = 15000
-            c.readTimeout = 30000
-            c.instanceFollowRedirects = true
+            val base = "ia_" + Integer.toHexString(t.key.hashCode()) + "_" + t.key.length
+            val f = File(dir, "$base.mp3")
+            val tmp = File(dir, "$base.part")
+            var url = URL(t.url)
+            var c = url.openConnection() as HttpURLConnection
+            // archive.org preusmjerava na poslužitelj s datotekom
+            for (i in 0 until 5) {
+                c.connectTimeout = 15000
+                c.readTimeout = 30000
+                c.instanceFollowRedirects = false
+                c.setRequestProperty("User-Agent", "nikamp/1.0 (Android music player)")
+                val code = c.responseCode
+                if (code in 300..399) {
+                    val loc = c.getHeaderField("Location") ?: break
+                    c.disconnect()
+                    url = URL(url, loc)
+                    c = url.openConnection() as HttpURLConnection
+                } else break
+            }
             try {
                 if (c.responseCode !in 200..299) throw IOException("HTTP ${c.responseCode}")
                 val total = c.contentLengthLong
@@ -174,7 +222,18 @@ class Library(private val ctx: Context) {
                 c.disconnect()
                 tmp.delete()
             }
-            Track("jam_${t.id}", t.name, t.artist, f.absolutePath, t.duration * 1000L, "Jamendo", t.license)
+            var dur = t.durationSec * 1000L
+            if (dur <= 0) {
+                val r = MediaMetadataRetriever()
+                try {
+                    r.setDataSource(f.absolutePath)
+                    dur = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                } catch (_: Exception) {
+                } finally {
+                    try { r.release() } catch (_: Exception) {}
+                }
+            }
+            Track(t.key, t.title, t.artist, f.absolutePath, dur, "Internet Archive", "")
         }
         tracks.removeAll { it.id == track.id }
         tracks.add(track)

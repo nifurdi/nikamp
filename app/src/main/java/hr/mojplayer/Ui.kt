@@ -181,13 +181,9 @@ fun NowPlaying(vm: MainViewModel) {
 
 @Composable
 fun SearchScreen(vm: MainViewModel) {
-    var showKey by remember { mutableStateOf(false) }
     val focus = LocalFocusManager.current
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 12.dp, bottom = 8.dp)) {
-            ScreenTitle("Traži glazbu", Modifier.weight(1f))
-            IconButton(onClick = { showKey = true }) { Icon(Icons.Filled.Settings, "Postavke") }
-        }
+        ScreenTitle("Traži glazbu", Modifier.padding(top = 12.dp, bottom = 8.dp))
         OutlinedTextField(
             value = vm.query, onValueChange = { vm.query = it },
             modifier = Modifier.fillMaxWidth(), singleLine = true,
@@ -202,15 +198,36 @@ fun SearchScreen(vm: MainViewModel) {
         Spacer(Modifier.height(8.dp))
         val err = vm.searchError
         when {
-            vm.clientId.isBlank() -> KeyCard(vm)
             vm.searching -> Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
             err != null -> Hint(err)
-            vm.results.isEmpty() -> Hint("Upiši ime pjesme, izvođača ili grupe i pritisni traži na tipkovnici. Skinute pjesme spremaju se u karticu Pjesme.")
+            vm.results.isEmpty() -> Hint("Upiši ime pjesme, izvođača, grupe ili žanr i pritisni traži na tipkovnici. Dodirni rezultat za popis pjesama, pa ih skini. Skinute pjesme su u kartici Pjesme.")
             else -> LazyColumn(Modifier.fillMaxSize()) {
-                items(vm.results, key = { it.id }) { r -> ResultRow(vm, r) }
-                item {
+                vm.results.forEach { item ->
+                    item(key = "i:" + item.id) { ItemRow(vm, item) }
+                    if (vm.openItem == item.id) {
+                        val files = vm.itemFiles[item.id]
+                        when {
+                            vm.itemLoading[item.id] == true -> item(key = "l:" + item.id) {
+                                LinearProgressIndicator(Modifier.fillMaxWidth().padding(16.dp))
+                            }
+                            files == null -> {}
+                            files.isEmpty() -> item(key = "e:" + item.id) { Hint("Ovdje nema pjesama za skidanje.") }
+                            else -> {
+                                item(key = "a:" + item.id) {
+                                    TextButton(onClick = { vm.downloadAll(item.id) }, modifier = Modifier.padding(start = 8.dp)) {
+                                        Icon(Icons.Filled.Download, null)
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Skini sve (${files.size})")
+                                    }
+                                }
+                                files.forEach { f -> item(key = "f:" + f.key) { FileRow(vm, f) } }
+                            }
+                        }
+                    }
+                }
+                item(key = "footer") {
                     Text(
-                        "Besplatna glazba pod Creative Commons licencom (Jamendo).",
+                        "Besplatna i legalna glazba s Internet Archivea (Creative Commons i slobodna izdanja).",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(vertical = 16.dp)
@@ -219,53 +236,40 @@ fun SearchScreen(vm: MainViewModel) {
             }
         }
     }
-    if (showKey) {
-        var key by remember { mutableStateOf(vm.clientId) }
-        AlertDialog(
-            onDismissRequest = { showKey = false },
-            title = { Text("Jamendo ključ") },
-            text = {
-                OutlinedTextField(key, { key = it }, singleLine = true, label = { Text("Client ID") })
-            },
-            confirmButton = { TextButton(onClick = { vm.saveClientId(key); showKey = false }) { Text("Spremi") } },
-            dismissButton = { TextButton(onClick = { showKey = false }) { Text("Odustani") } }
-        )
-    }
 }
 
 @Composable
-fun KeyCard(vm: MainViewModel) {
-    var key by remember { mutableStateOf("") }
-    Card(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Još samo jedan korak", fontWeight = FontWeight.SemiBold)
-            Text(
-                "Za pretragu treba besplatni ključ (Client ID) s Jamenda. Upišeš ga samo jednom. " +
-                    "Kako ga dobiti piše u uputama koje si dobio uz aplikaciju.",
-                style = MaterialTheme.typography.bodyMedium
-            )
-            OutlinedTextField(key, { key = it }, singleLine = true, label = { Text("Client ID") }, modifier = Modifier.fillMaxWidth())
-            Button(onClick = { vm.saveClientId(key) }, enabled = key.isNotBlank()) { Text("Spremi ključ") }
-        }
-    }
-}
-
-@Composable
-fun ResultRow(vm: MainViewModel, r: JamTrack) {
-    val have = vm.lib.has(r.id)
-    val prog = vm.downloading[r.id]
+fun ItemRow(vm: MainViewModel, item: IaItem) {
+    val open = vm.openItem == item.id
     ListItem(
-        headlineContent = { Text(r.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        supportingContent = { Text("${r.artist} · ${fmt(r.duration * 1000L)}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        modifier = Modifier.clickable { vm.toggleItem(item) },
+        headlineContent = { Text(item.title, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = if (open) FontWeight.SemiBold else null) },
+        supportingContent = { if (item.creator.isNotBlank()) Text(item.creator, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        leadingContent = { Icon(Icons.Filled.Album, null, tint = MaterialTheme.colorScheme.primary) },
+        trailingContent = { Icon(if (open) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown, if (open) "Zatvori" else "Prikaži pjesme") }
+    )
+}
+
+@Composable
+fun FileRow(vm: MainViewModel, f: IaFile) {
+    val have = vm.lib.has(f.key)
+    val prog = vm.downloading[f.key]
+    ListItem(
+        modifier = Modifier.padding(start = 24.dp),
+        headlineContent = { Text(f.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        supportingContent = {
+            Text(listOfNotNull(f.artist, if (f.durationSec > 0) fmt(f.durationSec * 1000L) else null).joinToString(" · "), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        },
         trailingContent = {
             when {
-                have -> IconButton(onClick = { vm.playDownloaded(r.id) }) {
+                have -> IconButton(onClick = { vm.playDownloaded(f.key) }) {
                     Icon(Icons.Filled.PlayCircle, "Skinuto, sviraj", tint = MaterialTheme.colorScheme.primary)
                 }
                 prog != null -> Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(progress = { prog / 100f }, modifier = Modifier.size(28.dp))
+                    if (prog > 0) CircularProgressIndicator(progress = { prog / 100f }, modifier = Modifier.size(28.dp))
+                    else CircularProgressIndicator(modifier = Modifier.size(28.dp))
                 }
-                else -> IconButton(onClick = { vm.download(r) }) { Icon(Icons.Filled.Download, "Skini") }
+                else -> IconButton(onClick = { vm.download(f) }) { Icon(Icons.Filled.Download, "Skini") }
             }
         }
     )

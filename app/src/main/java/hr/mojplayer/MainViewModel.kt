@@ -46,15 +46,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var message by mutableStateOf<String?>(null)
 
     // ---- pretraga ----
-    var clientId by mutableStateOf(lib.clientId)
-        private set
     var query by mutableStateOf("")
-    var results by mutableStateOf<List<JamTrack>>(emptyList())
+    var results by mutableStateOf<List<IaItem>>(emptyList())
         private set
     var searching by mutableStateOf(false)
         private set
     var searchError by mutableStateOf<String?>(null)
         private set
+    var openItem by mutableStateOf<String?>(null)
+    val itemFiles = mutableStateMapOf<String, List<IaFile>>()
+    val itemLoading = mutableStateMapOf<String, Boolean>()
     val downloading = mutableStateMapOf<String, Int>()
     var importing by mutableStateOf(false)
         private set
@@ -131,9 +132,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         play(ts, if (shuffle) ts.indices.random() else 0)
     }
 
-    fun playDownloaded(jamId: String) {
+    fun playDownloaded(key: String) {
         val all = lib.tracks.toList()
-        val i = all.indexOfFirst { it.id == "jam_$jamId" }
+        val i = all.indexOfFirst { it.id == key }
         if (i >= 0) play(all, i)
     }
 
@@ -195,43 +196,73 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     // ---- pretraga i skidanje ----
-    fun saveClientId(v: String) {
-        lib.clientId = v
-        clientId = lib.clientId
-        if (clientId.isNotBlank() && query.isNotBlank()) search()
-    }
-
     fun search() {
         val q = query.trim()
         if (q.isEmpty()) return
-        if (clientId.isBlank()) { message = "Prvo upiši Jamendo ključ"; return }
         searching = true
         searchError = null
+        openItem = null
         viewModelScope.launch {
             try {
-                results = Jamendo.search(clientId, q)
-                if (results.isEmpty()) searchError = "Nema besplatnih pjesama za „$q”. Pokušaj s drugim imenom ili žanrom."
+                results = FreeMusic.search(q)
+                if (results.isEmpty()) searchError = "Nema besplatne glazbe za „$q”. Pokušaj s drugim imenom, izvođačem ili žanrom (npr. jazz, rock, klavir)."
             } catch (e: Exception) {
                 results = emptyList()
-                searchError = "Pretraga nije uspjela. Provjeri internet i ključ.\n(${e.message ?: "nepoznata greška"})"
+                searchError = "Pretraga nije uspjela. Provjeri internetsku vezu i pokušaj ponovno."
             } finally {
                 searching = false
             }
         }
     }
 
-    fun download(r: JamTrack) {
-        if (downloading.containsKey(r.id) || lib.has(r.id)) return
-        downloading[r.id] = 0
+    fun toggleItem(item: IaItem) {
+        if (openItem == item.id) { openItem = null; return }
+        openItem = item.id
+        if (itemFiles.containsKey(item.id) || itemLoading[item.id] == true) return
+        itemLoading[item.id] = true
         viewModelScope.launch {
             try {
-                lib.download(r) { p -> viewModelScope.launch { if (downloading.containsKey(r.id)) downloading[r.id] = p } }
-                message = "Skinuto: ${r.name}"
+                itemFiles[item.id] = FreeMusic.tracks(item)
             } catch (e: Exception) {
-                message = "Skidanje nije uspjelo: ${r.name}"
+                message = "Popis pjesama se nije učitao, pokušaj ponovno"
             } finally {
-                downloading.remove(r.id)
+                itemLoading.remove(item.id)
             }
+        }
+    }
+
+    fun download(f: IaFile) {
+        if (downloading.containsKey(f.key) || lib.has(f.key)) return
+        downloading[f.key] = 0
+        viewModelScope.launch {
+            try {
+                lib.download(f) { p -> viewModelScope.launch { if (downloading.containsKey(f.key)) downloading[f.key] = p } }
+                message = "Skinuto: ${f.title}"
+            } catch (e: Exception) {
+                message = "Skidanje nije uspjelo: ${f.title}"
+            } finally {
+                downloading.remove(f.key)
+            }
+        }
+    }
+
+    fun downloadAll(itemId: String) {
+        val list = itemFiles[itemId].orEmpty().filter { !lib.has(it.key) && !downloading.containsKey(it.key) }
+        if (list.isEmpty()) return
+        list.forEach { downloading[it.key] = 0 }
+        message = "Skidam ${list.size} pjesama…"
+        viewModelScope.launch {
+            var ok = 0
+            for (f in list) {
+                try {
+                    lib.download(f) { p -> viewModelScope.launch { if (downloading.containsKey(f.key)) downloading[f.key] = p } }
+                    ok++
+                } catch (_: Exception) {
+                } finally {
+                    downloading.remove(f.key)
+                }
+            }
+            message = "Skinuto pjesama: $ok od ${list.size}"
         }
     }
 }
