@@ -75,7 +75,8 @@ fun App(vm: MainViewModel) {
         "Traži" to Icons.Filled.Search,
         "Pjesme" to Icons.Filled.LibraryMusic,
         "Playliste" to Icons.Filled.QueueMusic,
-        "Zvuk" to Icons.Filled.Equalizer
+        "Zvuk" to Icons.Filled.Equalizer,
+        "Instrumenti" to Icons.Filled.Piano
     )
     Scaffold(
         snackbarHost = { SnackbarHost(snack) },
@@ -86,7 +87,7 @@ fun App(vm: MainViewModel) {
                     tabs.forEachIndexed { i, (label, icon) ->
                         NavigationBarItem(
                             selected = tab == i, onClick = { tab = i },
-                            icon = { Icon(icon, contentDescription = null) }, label = { Text(label) }
+                            icon = { Icon(icon, contentDescription = null) }, label = { Text(label, maxLines = 1, softWrap = false) }
                         )
                     }
                 }
@@ -98,7 +99,8 @@ fun App(vm: MainViewModel) {
                 0 -> SearchScreen(vm)
                 1 -> LibraryScreen(vm)
                 2 -> PlaylistsScreen(vm)
-                else -> SoundScreen()
+                3 -> SoundScreen()
+                else -> InstrumentsScreen()
             }
         }
     }
@@ -541,4 +543,77 @@ fun EqControls(eq: android.media.audiofx.Equalizer, s: EqSettings, update: (EqSe
             }
         }
     }
+}
+
+// ---------------- instrumenti ----------------
+
+@Composable
+fun InstrumentsScreen() {
+    val ctx = LocalContext.current
+    var v by remember { mutableStateOf(Stems.vocal) }
+    var g by remember { mutableStateOf(Stems.guitar) }
+    var b by remember { mutableStateOf(Stems.bass) }
+    var d by remember { mutableStateOf(Stems.drums) }
+    val apply: (Boolean, Boolean, Boolean, Boolean) -> Unit = { nv, ng, nb, nd ->
+        Stems.set(nv, ng, nb, nd)
+        Stems.save(ctx)
+        v = nv; g = ng; b = nb; d = nd
+    }
+    val presets: List<Pair<String, List<Boolean>>> = listOf(
+        "Sve" to listOf(true, true, true, true),
+        "Bez vokala (karaoke)" to listOf(false, true, true, true),
+        "Samo vokal" to listOf(true, false, false, false),
+        "Samo gitara" to listOf(false, true, false, false),
+        "Samo bubnjevi" to listOf(false, false, false, true),
+        "Samo bas" to listOf(false, false, true, false),
+        "Bez basa" to listOf(true, true, false, true),
+        "Bez bubnjeva" to listOf(true, true, true, false)
+    )
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        ScreenTitle("Instrumenti")
+        Text(
+            "Uključi ili isključi dijelove pjesme. Promjena se čuje odmah, dok pjesma svira.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Card {
+            Column(Modifier.padding(vertical = 4.dp)) {
+                StemRow(Icons.Filled.Mic, "Vokal", "Pjevač", v) { apply(it, g, b, d) }
+                HorizontalDivider()
+                StemRow(Icons.Filled.MusicNote, "Gitara i ostali instrumenti", "Gitare, klavijature, gudači", g) { apply(v, it, b, d) }
+                HorizontalDivider()
+                StemRow(Icons.Filled.GraphicEq, "Bas", "Bas gitara i duboki tonovi", b) { apply(v, g, it, d) }
+                HorizontalDivider()
+                StemRow(Icons.Filled.Album, "Bubnjevi", "Udarci, činele", d) { apply(v, g, b, it) }
+            }
+        }
+        Text("Brzi odabir", fontWeight = FontWeight.SemiBold)
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(presets) { (name, st) ->
+                FilterChip(
+                    selected = listOf(v, g, b, d) == st,
+                    onClick = { apply(st[0], st[1], st[2], st[3]) },
+                    label = { Text(name) }
+                )
+            }
+        }
+        Card {
+            Text(
+                "Razdvajanje radi trenutno i ne troši dodatnu bateriju kad je sve uključeno. " +
+                    "Rezultat je približan: najbolje radi na stereo snimkama, a dijelovi instrumenata mogu se malo čuti i kad su isključeni.",
+                Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium
+            )
+        }
+    }
+}
+
+@Composable
+fun StemRow(icon: ImageVector, name: String, desc: String, on: Boolean, onChange: (Boolean) -> Unit) {
+    ListItem(
+        modifier = Modifier.clickable { onChange(!on) },
+        leadingContent = { Icon(icon, null, tint = if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) },
+        headlineContent = { Text(name, fontWeight = FontWeight.SemiBold) },
+        supportingContent = { Text(desc) },
+        trailingContent = { Switch(checked = on, onCheckedChange = onChange) },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+    )
 }

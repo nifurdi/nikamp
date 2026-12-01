@@ -23,7 +23,10 @@ jobs:
           gradle-version: '8.7'
 
       - name: Izgradi APK
-        run: gradle assembleDebug --no-daemon
+        shell: bash
+        run: |
+          set -o pipefail
+          gradle assembleDebug --no-daemon 2>&1 | tee build.log
 
       - name: Preimenuj
         run: cp app/build/outputs/apk/debug/app-debug.apk nikamp.apk
@@ -35,3 +38,13 @@ jobs:
           name: nikamp ${{ github.run_number }}
           files: nikamp.apk
           make_latest: true
+
+      - name: Spremi zapis greške
+        if: failure()
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: buildlog-${{ github.run_number }}
+          name: zapis izrade ${{ github.run_number }}
+          prerelease: true
+          make_latest: false
+          files: build.log

@@ -11,7 +11,13 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.RenderersFactory
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.audio.MediaCodecAudioRenderer
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 
 /**
  * Jedan zajednički player za cijelu aplikaciju, s equalizerom i timerom za spavanje.
@@ -44,7 +50,15 @@ object AudioEngine {
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
-        val p = ExoPlayer.Builder(app)
+        Stems.load(app)
+        // zvuk prolazi kroz StemProcessor (izbornik Instrumenti) prije nego ode u zvučnik
+        val sink = DefaultAudioSink.Builder(app)
+            .setAudioProcessors(arrayOf<AudioProcessor>(StemProcessor()))
+            .build()
+        val renderers = RenderersFactory { handler, _, audioListener, _, _ ->
+            arrayOf<Renderer>(MediaCodecAudioRenderer(app, MediaCodecSelector.DEFAULT, handler, audioListener, sink))
+        }
+        val p = ExoPlayer.Builder(app, renderers)
             .setAudioAttributes(attrs, true)        // pauzira kad zazvoni telefon
             .setHandleAudioBecomingNoisy(true)      // pauzira kad izvučeš slušalice
             .setWakeMode(C.WAKE_MODE_LOCAL)         // CPU budan samo dok svira
