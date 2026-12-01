@@ -132,6 +132,7 @@ class StemProcessor : BaseAudioProcessor() {
     private val wBass = FloatArray(B)
     private val wVoc = FloatArray(B)
     private val wGtr = FloatArray(B)
+    private val wSub = FloatArray(B)
 
     private fun ramp(f: Float, a: Float, b: Float): Float {
         val t = ((f - a) / (b - a)).coerceIn(0f, 1f)
@@ -157,6 +158,7 @@ class StemProcessor : BaseAudioProcessor() {
             wBass[k] = band(f, 35f, 250f)
             wVoc[k] = band(f, 200f, 4500f)
             wGtr[k] = band(f, 80f, 8000f)
+            wSub[k] = 1f - ramp(f, 55f, 95f)
         }
         return inputAudioFormat
     }
@@ -249,13 +251,16 @@ class StemProcessor : BaseAudioProcessor() {
                 var cnt = 0
                 for (q in k - FM..k + FM) if (q in 0 until B) tmpF[cnt++] = cMag[q]
                 val pm = median(tmpF, cnt)
-                val h = hm * hm / (hm * hm + pm * pm + 1e-12f)
+                // udarac = naglo jači od uobičajenog na toj frekvenciji
+                val tr = (cMag[k] - hm).coerceAtLeast(0f) * 3f
+                val pp = if (tr > pm) tr else pm
+                val h = hm * hm / (hm * hm + pp * pp + 1e-12f)
                 val p = 1f - h
 
-                val kick = p * wKick[k]
+                val kick = (p + 0.6f * h * wSub[k]) * wKick[k]
                 val snare = p * (wSnL[k] + 0.7f * wSnH[k])
                 val hat = p * wHat[k] + h * wHatH[k] * 0.3f
-                val bass = h * wBass[k]
+                val bass = h * wBass[k] * (1f - 0.6f * wSub[k] * wKick[k])
                 val vocM = h * wVoc[k] * c2
                 val gtrM = h * (1f - wBass[k]) * (1f - c2 * wVoc[k]) * (0.3f + 0.7f * wGtr[k]) + 0.02f
                 val gtrS = h * (1f - wBass[k]) * (0.3f + 0.7f * wGtr[k]) + 0.02f
