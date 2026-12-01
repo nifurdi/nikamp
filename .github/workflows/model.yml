@@ -1,0 +1,32 @@
+name: Pripremi AI model
+
+on:
+  push:
+    paths: ['tools/model/**']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  model:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Instaliraj alate
+        run: pip install onnx onnxruntime huggingface_hub numpy librosa soundfile
+      - name: Pripremi model
+        run: python tools/model/prepare.py
+      - name: Objavi model
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: model-${{ github.run_number }}
+          name: AI model ${{ github.run_number }}
+          prerelease: true
+          make_latest: false
+          files: |
+            out/report.txt
+            out/htdemucs_q8.onnx
