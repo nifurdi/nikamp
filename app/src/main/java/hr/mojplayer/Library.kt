@@ -6,6 +6,11 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.compose.runtime.mutableStateListOf
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -72,15 +77,35 @@ object FreeMusic {
     suspend fun search(query: String): List<IaItem> = withContext(Dispatchers.IO) {
         val clean = query.replace(Regex("[^\\p{L}\\p{N} ]"), " ").trim().replace(Regex("\\s+"), " ")
         if (clean.isEmpty()) return@withContext emptyList()
-        val q = "($clean) AND mediatype:(audio) AND " +
+        val base = "($clean) AND mediatype:(audio) AND " +
             "(licenseurl:(*creativecommons*) OR collection:(netlabels) OR collection:(etree) OR collection:(opensource_audio))"
+        val strict = "$base AND (format:(MP3) OR format:(\"VBR MP3\")) AND -access-restricted-item:(true)"
+        // prvo stroža pretraga (samo izdanja s MP3 datotekama); ako ne uspije, obična
+        val strictResult = try { query(strict) } catch (_: Exception) { emptyList() }
+        if (strictResult.isNotEmpty()) strictResult else query(base)
+    }
+
+    private fun query(q: String): List<IaItem> {
         val url = "https://archive.org/advancedsearch.php?q=" + enc(q) +
-            "&fl%5B%5D=identifier&fl%5B%5D=title&fl%5B%5D=creator&rows=40&output=json"
+            "&fl%5B%5D=identifier&fl%5B%5D=title&fl%5B%5D=creator&rows=50&output=json"
         val docs = JSONObject(get(url)).optJSONObject("response")?.optJSONArray("docs") ?: JSONArray()
-        (0 until docs.length()).map { i ->
+        return (0 until docs.length()).map { i ->
             val o = docs.getJSONObject(i)
             IaItem(o.optString("identifier"), str(o.opt("title")).ifBlank { o.optString("identifier") }, str(o.opt("creator")))
         }.filter { it.id.isNotBlank() }
+    }
+
+    /** Traži i odmah provjerava: vraća samo izdanja koja stvarno imaju pjesme za skidanje. */
+    suspend fun searchAvailable(query: String): List<Pair<IaItem, List<IaFile>>> = coroutineScope {
+        val items = search(query)
+        val gate = Semaphore(8)
+        items.map { item ->
+            async {
+                gate.withPermit {
+                    try { item to tracks(item) } catch (_: Exception) { item to emptyList() }
+                }
+            }
+        }.awaitAll().filter { it.second.isNotEmpty() }
     }
 
     private fun parseLen(v: String): Int {
@@ -92,9 +117,12 @@ object FreeMusic {
 
     suspend fun tracks(item: IaItem): List<IaFile> = withContext(Dispatchers.IO) {
         val root = JSONObject(get("https://archive.org/metadata/" + enc(item.id)))
+        val meta = root.optJSONObject("metadata")
+        if (root.optBoolean("is_dark") || meta?.optString("access-restricted-item") == "true") return@withContext emptyList()
         val files = root.optJSONArray("files") ?: JSONArray()
         val all = (0 until files.length()).map { files.getJSONObject(it) }
-        val mp3 = all.filter { it.optString("format").contains("MP3", ignoreCase = true) }
+            .filter { it.optString("private") != "true" && (it.optString("size").toLongOrNull() ?: 1L) > 0L }
+        val mp3 = all.filter { it.optString("format").contains("MP3", ignoreCase = true) && it.optString("name").endsWith(".mp3", ignoreCase = true) }
         val vbr = mp3.filter { it.optString("format") == "VBR MP3" }
         val pick = if (vbr.isNotEmpty()) vbr else mp3
         pick.map { o ->

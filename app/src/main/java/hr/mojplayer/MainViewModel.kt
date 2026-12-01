@@ -204,8 +204,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         openItem = null
         viewModelScope.launch {
             try {
-                results = FreeMusic.search(q)
-                if (results.isEmpty()) searchError = "Nema besplatne glazbe za „$q”. Pokušaj s drugim imenom, izvođačem ili žanrom (npr. jazz, rock, klavir)."
+                val found = FreeMusic.searchAvailable(q)
+                found.forEach { (item, files) -> itemFiles[item.id] = files }
+                results = found.map { it.first }
+                if (results.isEmpty()) searchError = "Nema pjesama za skidanje za „$q”. Pokušaj s drugim imenom, izvođačem ili žanrom (npr. jazz, rock, klavir)."
             } catch (e: Exception) {
                 results = emptyList()
                 searchError = "Pretraga nije uspjela. Provjeri internetsku vezu i pokušaj ponovno."

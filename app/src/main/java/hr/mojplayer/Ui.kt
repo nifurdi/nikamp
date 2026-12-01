@@ -200,7 +200,11 @@ fun SearchScreen(vm: MainViewModel) {
         Spacer(Modifier.height(8.dp))
         val err = vm.searchError
         when {
-            vm.searching -> Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+            vm.searching -> Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                CircularProgressIndicator()
+                Spacer(Modifier.height(12.dp))
+                Text("Tražim pjesme koje se mogu skinuti…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             err != null -> Hint(err)
             vm.results.isEmpty() -> Hint("Upiši ime pjesme, izvođača, grupe ili žanr i pritisni traži na tipkovnici. Dodirni rezultat za popis pjesama, pa ih skini. Skinute pjesme su u kartici Pjesme.")
             else -> LazyColumn(Modifier.fillMaxSize()) {
@@ -246,7 +250,11 @@ fun ItemRow(vm: MainViewModel, item: IaItem) {
     ListItem(
         modifier = Modifier.clickable { vm.toggleItem(item) },
         headlineContent = { Text(item.title, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = if (open) FontWeight.SemiBold else null) },
-        supportingContent = { if (item.creator.isNotBlank()) Text(item.creator, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        supportingContent = {
+            val n = vm.itemFiles[item.id]?.size ?: 0
+            val count = if (n == 1) "1 pjesma" else "$n pjesama"
+            Text(listOf(item.creator, count).filter { it.isNotBlank() }.joinToString(" · "), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        },
         leadingContent = { Icon(Icons.Filled.Album, null, tint = MaterialTheme.colorScheme.primary) },
         trailingContent = { Icon(if (open) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown, if (open) "Zatvori" else "Prikaži pjesme") }
     )
