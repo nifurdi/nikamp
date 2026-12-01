@@ -27,10 +27,10 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          gradle assembleDebug --no-daemon 2>&1 | tee build.log
+          gradle assembleRelease --no-daemon 2>&1 | tee build.log
 
       - name: Preimenuj
-        run: cp app/build/outputs/apk/debug/app-debug.apk nikamp.apk
+        run: cp app/build/outputs/apk/release/app-release.apk nikamp.apk
 
       - name: Objavi za skidanje
         uses: softprops/action-gh-release@v2

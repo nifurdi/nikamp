@@ -87,7 +87,7 @@ object FreeMusic {
 
     private fun query(q: String): List<IaItem> {
         val url = "https://archive.org/advancedsearch.php?q=" + enc(q) +
-            "&fl%5B%5D=identifier&fl%5B%5D=title&fl%5B%5D=creator&rows=50&output=json"
+            "&fl%5B%5D=identifier&fl%5B%5D=title&fl%5B%5D=creator&rows=20&output=json"
         val docs = JSONObject(get(url)).optJSONObject("response")?.optJSONArray("docs") ?: JSONArray()
         return (0 until docs.length()).map { i ->
             val o = docs.getJSONObject(i)
@@ -96,13 +96,17 @@ object FreeMusic {
     }
 
     /** Traži i odmah provjerava: vraća samo izdanja koja stvarno imaju pjesme za skidanje. */
-    suspend fun searchAvailable(query: String): List<Pair<IaItem, List<IaFile>>> = coroutineScope {
+    suspend fun searchAvailable(query: String, onProgress: (Int) -> Unit): List<Pair<IaItem, List<IaFile>>> = coroutineScope {
         val items = search(query)
-        val gate = Semaphore(8)
+        val gate = Semaphore(6)
+        val done = java.util.concurrent.atomic.AtomicInteger(0)
+        onProgress(0)
         items.map { item ->
             async {
                 gate.withPermit {
-                    try { item to tracks(item) } catch (_: Exception) { item to emptyList() }
+                    val r = try { item to tracks(item) } catch (_: Exception) { item to emptyList() }
+                    onProgress(done.incrementAndGet() * 100 / maxOf(1, items.size))
+                    r
                 }
             }
         }.awaitAll().filter { it.second.isNotEmpty() }
@@ -116,10 +120,8 @@ object FreeMusic {
     }
 
     suspend fun tracks(item: IaItem): List<IaFile> = withContext(Dispatchers.IO) {
-        val root = JSONObject(get("https://archive.org/metadata/" + enc(item.id)))
-        val meta = root.optJSONObject("metadata")
-        if (root.optBoolean("is_dark") || meta?.optString("access-restricted-item") == "true") return@withContext emptyList()
-        val files = root.optJSONArray("files") ?: JSONArray()
+        // samo popis datoteka (manje podataka nego cijeli opis izdanja)
+        val files = JSONObject(get("https://archive.org/metadata/" + enc(item.id) + "/files")).optJSONArray("result") ?: JSONArray()
         val all = (0 until files.length()).map { files.getJSONObject(it) }
             .filter { it.optString("private") != "true" && (it.optString("size").toLongOrNull() ?: 1L) > 0L }
         val mp3 = all.filter { it.optString("format").contains("MP3", ignoreCase = true) && it.optString("name").endsWith(".mp3", ignoreCase = true) }

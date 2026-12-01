@@ -57,6 +57,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var searchError by mutableStateOf<String?>(null)
         private set
+    var searchProgress by mutableIntStateOf(0)
+        private set
     var openItem by mutableStateOf<String?>(null)
     val itemFiles = mutableStateMapOf<String, List<IaFile>>()
     val itemLoading = mutableStateMapOf<String, Boolean>()
@@ -210,7 +212,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var aiProgress by mutableIntStateOf(0)
         private set
+    var aiEta by mutableIntStateOf(-1)
+        private set
+    var crashText by mutableStateOf<String?>(null)
     private var aiJob: Job? = null
+    private val prefs = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
     fun hasStems(id: String?): Boolean = id != null && Separator.hasStems(getApplication(), id)
 
@@ -231,7 +237,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     aiStatus = "Skidam AI model (98 MB, samo prvi put)"
                     Separator.downloadModel(ctx) { p -> viewModelScope.launch { aiProgress = p } }
                 }
-                Separator.separate(ctx, t) { st, p -> viewModelScope.launch { aiStatus = st; aiProgress = p } }
+                val safe = prefs.getBoolean("ai_safe", false)
+                Separator.separate(ctx, t, safe) { st, p, eta ->
+                    viewModelScope.launch { aiStatus = st; aiProgress = p; aiEta = eta }
+                }
                 stemsVersion++
                 swapToStems(t)
                 message = "Razdvojeno! Sad možeš paliti i gasiti instrumente."
@@ -246,6 +255,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 aiBusyId = null
                 aiStatus = ""
                 aiProgress = 0
+                aiEta = -1
             }
         }
     }
@@ -297,7 +307,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         openItem = null
         viewModelScope.launch {
             try {
-                val found = FreeMusic.searchAvailable(q)
+                searchProgress = 0
+                val found = FreeMusic.searchAvailable(q) { p -> viewModelScope.launch { searchProgress = p } }
                 found.forEach { (item, files) -> itemFiles[item.id] = files }
                 results = found.map { it.first }
                 if (results.isEmpty()) searchError = "Nema pjesama za skidanje za „$q”. Pokušaj s drugim imenom, izvođačem ili žanrom (npr. jazz, rock, klavir)."
@@ -396,6 +407,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     init {
+        val crash = File(app.filesDir, "crash.txt")
+        if (crash.exists()) { crashText = crash.readText(); crash.delete() }
+        val flag = Separator.busyFlag(app)
+        if (flag.exists()) {
+            // prošli put se srušilo usred AI razdvajanja: idući put štedljivije
+            flag.delete()
+            prefs.edit().putBoolean("ai_safe", true).apply()
+            message = "Prošli put je AI razdvajanje zatvorilo aplikaciju (premalo memorije). Sada će raditi štedljivije, malo sporije."
+        }
         AiStems.load(app)
         checkUpdate(false)
     }

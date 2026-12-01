@@ -78,6 +78,28 @@ fun App(vm: MainViewModel) {
         "Zvuk" to Icons.Filled.Equalizer,
         "Instrumenti" to Icons.Filled.Piano
     )
+    vm.crashText?.let { txt ->
+        val clip = androidx.compose.ui.platform.LocalClipboardManager.current
+        AlertDialog(
+            onDismissRequest = { vm.crashText = null },
+            title = { Text("Aplikacija se prošli put zatvorila") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text("Kopiraj ovaj zapis i pošalji ga da se greška popravi.")
+                    Spacer(Modifier.height(8.dp))
+                    Text(txt, style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    clip.setText(androidx.compose.ui.text.AnnotatedString(txt))
+                    vm.crashText = null
+                    vm.message = "Zapis greške kopiran"
+                }) { Text("Kopiraj") }
+            },
+            dismissButton = { TextButton(onClick = { vm.crashText = null }) { Text("Zatvori") } }
+        )
+    }
     Scaffold(
         snackbarHost = { SnackbarHost(snack) },
         topBar = { vm.update?.let { UpdateBanner(vm, it) } },
@@ -225,7 +247,7 @@ fun SearchScreen(vm: MainViewModel) {
             vm.searching -> Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 CircularProgressIndicator()
                 Spacer(Modifier.height(12.dp))
-                Text("Tražim pjesme koje se mogu skinuti…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Tražim pjesme koje se mogu skinuti: ${vm.searchProgress} %", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             err != null -> Hint(err)
             vm.results.isEmpty() -> Hint("Upiši ime pjesme, izvođača, grupe ili žanr i pritisni traži na tipkovnici. Dodirni rezultat za popis pjesama, pa ih skini. Skinute pjesme su u kartici Pjesme.")
@@ -666,8 +688,19 @@ fun AiSeparateCard(vm: MainViewModel) {
                 style = MaterialTheme.typography.bodyMedium
             )
             if (busy != null) {
-                Text(vm.aiStatus, fontWeight = FontWeight.SemiBold)
-                LinearProgressIndicator(progress = { vm.aiProgress / 100f }, modifier = Modifier.fillMaxWidth())
+                val eta = vm.aiEta
+                val etaTxt = when {
+                    eta < 0 -> ""
+                    eta < 60 -> " · još oko $eta s"
+                    else -> " · još oko ${(eta + 30) / 60} min"
+                }
+                val loadingModel = vm.aiStatus.startsWith("Učitavam")
+                Text(
+                    if (loadingModel) vm.aiStatus + "…" else "${vm.aiStatus}: ${vm.aiProgress} %$etaTxt",
+                    fontWeight = FontWeight.SemiBold
+                )
+                if (loadingModel) LinearProgressIndicator(Modifier.fillMaxWidth())
+                else LinearProgressIndicator(progress = { vm.aiProgress / 100f }, modifier = Modifier.fillMaxWidth())
                 TextButton(onClick = { vm.cancelSeparation() }) { Text("Prekini") }
             } else {
                 Button(onClick = { vm.separateCurrent() }) {

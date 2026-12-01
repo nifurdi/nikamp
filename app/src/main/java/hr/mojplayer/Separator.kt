@@ -119,24 +119,34 @@ object Separator {
         }
     }
 
-    /** Razdvaja pjesmu i sprema dijelove. onProgress(opis, postotak). */
-    suspend fun separate(ctx: Context, track: Track, onProgress: (String, Int) -> Unit) = withContext(Dispatchers.Default) {
-        onProgress("Čitam pjesmu", 0)
-        val pcm = decode(track.file)               // stereo, 44,1 kHz, isprepleteno
+    /** Oznaka da razdvajanje traje: ako ostane nakon pada, sljedeći put se radi štedljivije. */
+    fun busyFlag(ctx: Context) = File(ctx.filesDir, "separating.flag")
+
+    /**
+     * Razdvaja pjesmu i sprema dijelove.
+     * onProgress(opis, postotak, preostalo sekundi ili -1). safe = manje memorije (1 dretva).
+     */
+    suspend fun separate(ctx: Context, track: Track, safe: Boolean, onProgress: (String, Int, Int) -> Unit) = withContext(Dispatchers.Default) {
+        onProgress("Čitam pjesmu", 0, -1)
+        val pcm = decode(track.file) { p -> onProgress("Čitam pjesmu", p, -1) }   // stereo, 44,1 kHz
         val total = pcm.size / 2
         if (total == 0) throw IOException("Pjesma je prazna")
         coroutineContext.ensureActive()
 
-        onProgress("Učitavam AI model", 0)
+        onProgress("Učitavam AI model", 0, -1)
         val env = OrtEnvironment.getEnvironment()
         val opts = OrtSession.SessionOptions()
         opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-        opts.setIntraOpNumThreads(Runtime.getRuntime().availableProcessors().coerceIn(1, 4))
+        // bez predmemorije memorije: manji vrh potrošnje RAM-a
+        opts.setCPUArenaAllocator(false)
+        opts.setMemoryPatternOptimization(false)
+        opts.setIntraOpNumThreads(if (safe) 1 else Runtime.getRuntime().availableProcessors().coerceIn(1, 4))
+        busyFlag(ctx).writeText(track.id)
         val outFile = stemsFile(ctx, track.id)
         val part = File(outFile.parentFile, outFile.name + ".part")
         try {
             env.createSession(modelFile(ctx).absolutePath, opts).use { session ->
-                val overlap = SEG / 4
+                val overlap = SEG / 10     // manje preklapanje = manje dijelova = brže
                 val stride = SEG - overlap
                 val nChunks = maxOf(1, (total + stride - 1) / stride)
                 val window = FloatArray(SEG) { 1f }
@@ -151,11 +161,13 @@ object Separator {
                 val shape = longArrayOf(1, 2, SEG.toLong())
                 val outBuf = ByteBuffer.allocate(SEG * FRAME_BYTES).order(ByteOrder.LITTLE_ENDIAN)
 
+                val t0 = System.currentTimeMillis()
                 FileOutputStream(part).use { fos ->
                     val ch = fos.channel
                     for (i in 0 until nChunks) {
                         coroutineContext.ensureActive()
-                        onProgress("Razdvajam (${i + 1}/$nChunks)", i * 100 / nChunks)
+                        val eta = if (i == 0) -1 else ((System.currentTimeMillis() - t0) / i * (nChunks - i) / 1000).toInt()
+                        onProgress("Razdvajam", i * 100 / nChunks, eta)
                         val start = i * stride
                         val end = minOf(start + SEG, total)
                         val clen = end - start
@@ -200,10 +212,11 @@ object Separator {
                 }
             }
             if (!part.renameTo(outFile)) throw IOException("Spremanje nije uspjelo")
-            onProgress("Gotovo", 100)
+            onProgress("Gotovo", 100, 0)
         } finally {
             part.delete()
             opts.close()
+            busyFlag(ctx).delete()
         }
         trimCache(ctx, track.id)
     }
@@ -219,7 +232,7 @@ object Separator {
         }
     }
 
-    private fun decode(path: String): ShortArray {
+    private fun decode(path: String, onProgress: (Int) -> Unit): ShortArray {
         val ex = MediaExtractor()
         ex.setDataSource(path)
         var ti = -1
@@ -243,6 +256,7 @@ object Separator {
             val info = MediaCodec.BufferInfo()
             var inDone = false
             var outDone = false
+            var lastP = -1
             while (!outDone) {
                 if (!inDone) {
                     val ii = codec.dequeueInputBuffer(10_000)
@@ -253,8 +267,13 @@ object Separator {
                             codec.queueInputBuffer(ii, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                             inDone = true
                         } else {
-                            codec.queueInputBuffer(ii, 0, n, ex.sampleTime, 0)
+                            val st = ex.sampleTime
+                            codec.queueInputBuffer(ii, 0, n, st, 0)
                             ex.advance()
+                            if (durUs > 0) {
+                                val p = (st * 100 / durUs).toInt().coerceIn(0, 100)
+                                if (p != lastP) { lastP = p; onProgress(p) }
+                            }
                         }
                     }
                 }
