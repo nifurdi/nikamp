@@ -1,0 +1,31 @@
+name: Ispitaj AI model
+
+on:
+  push:
+    paths: ['tools/model/probe.py']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Alati
+        run: pip install onnx onnxruntime huggingface_hub numpy "demucs-onnx[export]"
+      - name: Model
+        run: mkdir -p out && curl -sL -o out/htdemucs_small.onnx https://github.com/nifurdi/nikamp/releases/download/model-4/htdemucs_small.onnx
+      - name: Ispitaj
+        run: python tools/model/probe.py
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: probe-${{ github.run_number }}
+          name: ispitivanje ${{ github.run_number }}
+          prerelease: true
+          make_latest: false
+          files: out/probe.txt
