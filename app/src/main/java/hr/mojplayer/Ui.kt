@@ -580,9 +580,9 @@ fun EqControls(eq: android.media.audiofx.Equalizer, s: EqSettings, update: (EqSe
 private data class StemInfo(val idx: Int, val icon: ImageVector, val name: String, val desc: String)
 
 private val stemList = listOf(
-    StemInfo(Stems.VOCAL, Icons.Filled.Mic, "Vokal", "Pjevač, 200 Hz – 4,5 kHz, sredina"),
+    StemInfo(Stems.VOCAL, Icons.Filled.Mic, "Vokal", "Pjevač, 180 Hz – 5 kHz, sredina stereo slike"),
     StemInfo(Stems.GUITAR, Icons.Filled.MusicNote, "Gitara", "Gitare i ostali instrumenti, 80 Hz – 8 kHz"),
-    StemInfo(Stems.BASS, Icons.Filled.GraphicEq, "Bas gitara", "Duboki trajni tonovi, 35–250 Hz"),
+    StemInfo(Stems.BASS, Icons.Filled.GraphicEq, "Bas gitara", "35–200 Hz, prati se ton basa i njegovi alikvoti"),
     StemInfo(Stems.KICK, Icons.Filled.Album, "Bas bubanj", "Duboki udarci, 35–120 Hz"),
     StemInfo(Stems.SNARE, Icons.Filled.Adjust, "Doboš", "Mali bubanj, 150–320 Hz i 1,8–6 kHz"),
     StemInfo(Stems.CYMBALS, Icons.Filled.BlurOn, "Činele i hi-hat", "Visoki udarci, iznad 5 kHz")
@@ -634,8 +634,9 @@ fun InstrumentsScreen() {
         }
         Card {
             Text(
-                "Zvuk se rastavlja na 1025 frekvencija i svaka se dodjeljuje instrumentu po visini tona, " +
-                    "po tome je li udarac ili trajni ton i je li u sredini ili sa strane stereo slike. " +
+                "Zvuk se rastavlja na 2049 frekvencija. Svaka se dodjeljuje instrumentu po visini tona, " +
+                    "po tome je li udarac ili trajni ton (HPSS), je li u sredini ili sa strane stereo slike, " +
+                    "a ton bas gitare se prati zajedno s njegovim višim harmonicima. " +
                     "Najbolje radi na stereo studijskim snimkama. Instrumenti koji sviraju iste tonove " +
                     "(npr. gitara i klavir) ne mogu se potpuno razdvojiti, pa se isključeni instrument ponekad još tiho čuje.",
                 Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium

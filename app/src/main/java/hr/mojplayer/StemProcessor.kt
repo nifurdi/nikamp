@@ -95,12 +95,14 @@ private class Fft(private val n: Int) {
 @OptIn(UnstableApi::class)
 class StemProcessor : BaseAudioProcessor() {
     private companion object {
-        const val N = 2048
-        const val H = 512
+        const val N = 4096
+        const val H = 1024
         const val B = N / 2 + 1
         const val D = 9          // okvira za prepoznavanje trajnih tonova
         const val CEN = 4        // obrađuje se srednji okvir (malo kašnjenje, ~0,1 s)
-        const val FM = 8         // susjednih frekvencija za prepoznavanje udaraca
+        const val FM = 16        // susjednih frekvencija za prepoznavanje udaraca
+        const val NB = 8         // harmonika za praćenje tona bas gitare
+        const val NBM = 12       // harmonika koje pripadaju basu
     }
 
     private var channels = 2
@@ -133,6 +135,14 @@ class StemProcessor : BaseAudioProcessor() {
     private val wVoc = FloatArray(B)
     private val wGtr = FloatArray(B)
     private val wSub = FloatArray(B)
+    private val wHiB = FloatArray(B)
+    private var binW = 10.77f
+    private var bCands = FloatArray(0)
+    private val cArr = FloatArray(B)
+    private val hArr = FloatArray(B)
+    private val hc = FloatArray(B)
+    private val comb = FloatArray(B)
+    private val hWts = FloatArray(NB) { Math.pow(0.85, it.toDouble()).toFloat() }
 
     private fun ramp(f: Float, a: Float, b: Float): Float {
         val t = ((f - a) / (b - a)).coerceIn(0f, 1f)
@@ -155,11 +165,15 @@ class StemProcessor : BaseAudioProcessor() {
             wSnH[k] = band(f, 1800f, 6000f)
             wHat[k] = ramp(f, 4500f, 7000f)
             wHatH[k] = ramp(f, 8000f, 11000f)
-            wBass[k] = band(f, 35f, 250f)
+            wBass[k] = band(f, 35f, 200f)
             wVoc[k] = band(f, 200f, 4500f)
             wGtr[k] = band(f, 80f, 8000f)
             wSub[k] = 1f - ramp(f, 55f, 95f)
+            wHiB[k] = ramp(f, 110f, 180f)
         }
+        binW = rate / N
+        val steps = (Math.log(200.0 / 35.0) / Math.log(2.0) * 48).toInt()
+        bCands = FloatArray(steps) { (35.0 * Math.pow(2.0, it / 48.0)).toFloat() }
         return inputAudioFormat
     }
 
@@ -235,40 +249,55 @@ class StemProcessor : BaseAudioProcessor() {
 
         // 3) raspodjela svake frekvencije instrumentima
         val cLr = sLr[cen]; val cLi = sLi[cen]; val cRr = sRr[cen]; val cRi = sRi[cen]; val cMag = mag[cen]
+        if (!allOne) {
+            // 3a) za svaku frekvenciju: koliko je u sredini (c) i koliko je trajni ton (h)
+            for (k in 0 until B) {
+                val sr = (cLr[k] - cRr[k]) * 0.5f; val si = (cLi[k] - cRi[k]) * 0.5f
+                val aL = sqrt(cLr[k] * cLr[k] + cLi[k] * cLi[k])
+                val aR = sqrt(cRr[k] * cRr[k] + cRi[k] * cRi[k])
+                val c = (1f - 2f * sqrt(sr * sr + si * si) / (aL + aR + 1e-9f)).coerceIn(0f, 1f)
+                for (j in 0 until D) tmpT[j] = mag[j][k]
+                val hm = median(tmpT, D)
+                var cnt = 0
+                for (q in k - FM..k + FM) if (q in 0 until B) tmpF[cnt++] = cMag[q]
+                val pm = median(tmpF, cnt)
+                val tr = (cMag[k] - hm).coerceAtLeast(0f) * 3f
+                val pp = if (tr > pm) tr else pm
+                val h = hm * hm / (hm * hm + pp * pp + 1e-12f)
+                cArr[k] = c; hArr[k] = h
+                hc[k] = cMag[k] * h * c * c
+            }
+            // 3b) prati ton bas gitare i označi njegove više harmonike
+            bassComb()
+        }
         for (k in 0 until B) {
             var gm = 1f
             var gs = 1f
             val mr = (cLr[k] + cRr[k]) * 0.5f; val mi = (cLi[k] + cRi[k]) * 0.5f
             val sr = (cLr[k] - cRr[k]) * 0.5f; val si = (cLi[k] - cRi[k]) * 0.5f
             if (!allOne) {
-                val aL = sqrt(cLr[k] * cLr[k] + cLi[k] * cLi[k])
-                val aR = sqrt(cRr[k] * cRr[k] + cRi[k] * cRi[k])
-                val sMag = sqrt(sr * sr + si * si)
-                val c = (1f - 2f * sMag / (aL + aR + 1e-9f)).coerceIn(0f, 1f)
-                val c2 = c * c
-                for (j in 0 until D) tmpT[j] = mag[j][k]
-                val hm = median(tmpT, D)
-                var cnt = 0
-                for (q in k - FM..k + FM) if (q in 0 until B) tmpF[cnt++] = cMag[q]
-                val pm = median(tmpF, cnt)
-                // udarac = naglo jači od uobičajenog na toj frekvenciji
-                val tr = (cMag[k] - hm).coerceAtLeast(0f) * 3f
-                val pp = if (tr > pm) tr else pm
-                val h = hm * hm / (hm * hm + pp * pp + 1e-12f)
-                val p = 1f - h
+                val c = cArr[k]; val h = hArr[k]; val p = 1f - h
+                val c2 = c * c; val c4 = c2 * c2; val c8 = c4 * c4
+                val cb = comb[k]
 
-                val kick = (p + 0.6f * h * wSub[k]) * wKick[k]
-                val snare = p * (wSnL[k] + 0.7f * wSnH[k])
+                val kick = (p + 0.6f * h * wSub[k]) * wKick[k] * c4
+                val snare = p * (wSnL[k] + 0.7f * wSnH[k]) * c4
                 val hat = p * wHat[k] + h * wHatH[k] * 0.3f
-                val bass = h * wBass[k] * (1f - 0.6f * wSub[k] * wKick[k])
-                val vocM = h * wVoc[k] * c2
-                val gtrM = h * (1f - wBass[k]) * (1f - c2 * wVoc[k]) * (0.3f + 0.7f * wGtr[k]) + 0.02f
-                val gtrS = h * (1f - wBass[k]) * (0.3f + 0.7f * wGtr[k]) + 0.02f
+                var bass = h * wBass[k] * (1f - 0.6f * wSub[k] * wKick[k])
+                bass *= (1f - wHiB[k]) + wHiB[k] * c8
+                val bComb = h * cb * (1f - wHat[k])
+                if (bComb > bass) bass = bComb
+                val vocM = h * wVoc[k] * c8
+                val gtrBase = h * (1f - wBass[k]) * (1f - cb) * (0.3f + 0.7f * wGtr[k])
+                val gtrM = gtrBase * (1f - c8 * wVoc[k]) + 0.02f
+                val gtrS = gtrBase + 0.02f
+                val bassS = bass * 0.5f
 
-                val common = kick * g[Stems.KICK] + snare * g[Stems.SNARE] + hat * g[Stems.CYMBALS] + bass * g[Stems.BASS]
-                val commonSum = kick + snare + hat + bass
-                gm = (common + vocM * g[Stems.VOCAL] + gtrM * g[Stems.GUITAR]) / (commonSum + vocM + gtrM)
-                gs = (common + gtrS * g[Stems.GUITAR]) / (commonSum + gtrS)
+                val drums = kick * g[Stems.KICK] + snare * g[Stems.SNARE] + hat * g[Stems.CYMBALS]
+                val drumSum = kick + snare + hat
+                gm = (drums + bass * g[Stems.BASS] + vocM * g[Stems.VOCAL] + gtrM * g[Stems.GUITAR]) /
+                    (drumSum + bass + vocM + gtrM)
+                gs = (drums + bassS * g[Stems.BASS] + gtrS * g[Stems.GUITAR]) / (drumSum + bassS + gtrS)
             }
             val ylr = gm * mr + gs * sr; val yli = gm * mi + gs * si
             val yrr = gm * mr - gs * sr; val yri = gm * mi - gs * si
@@ -293,6 +322,46 @@ class StemProcessor : BaseAudioProcessor() {
         System.arraycopy(olaR, H, olaR, 0, N - H); java.util.Arrays.fill(olaR, N - H, N, 0f)
         System.arraycopy(inL, H, inL, 0, N - H)
         System.arraycopy(inR, H, inR, 0, N - H)
+    }
+
+    private fun at(i: Int): Float = if (i in 0 until B) hc[i] else 0f
+
+    /** Zbrajanje harmonika (harmonic summation): pronađe ton basa i njegove više harmonike. */
+    private fun bassComb() {
+        comb.fill(0f)
+        var best = -1f; var bestF = 0f; var bestSal = 0f
+        for (f0 in bCands) {
+            var sal = 0f; var mx = 0f; var first = 0f
+            for (hn in 0 until NB) {
+                val idx = Math.round(f0 * (hn + 1) / binW)
+                if (idx >= B) break
+                val v = maxOf(at(idx), at(idx + 1), at(idx - 1))
+                if (hn == 0) first = v
+                if (v > mx) mx = v
+                sal += v * hWts[hn]
+            }
+            val score = sal * (0.3f + 0.7f * minOf(1f, first / (mx + 1e-9f)))
+            if (score > best) { best = score; bestF = f0; bestSal = score }
+        }
+        val lo = (35f / binW).toInt(); val hi = minOf(B, (200f * NB / binW).toInt())
+        var e = 0f
+        for (k in lo until hi) e += hc[k] * hc[k]
+        var w2 = 0f
+        for (x in hWts) w2 += x * x
+        val conf = bestSal / (sqrt(e) * sqrt(w2) + 1e-9f)
+        if (conf <= 0.3f || bestF <= 0f) return
+        val strength = minOf(1f, (conf - 0.3f) / 0.2f)
+        for (hn in 1..NBM) {
+            val centre = hn * bestF
+            if (centre > (B - 1) * binW) break
+            val wdt = 1.2f * binW * (1f + 0.02f * hn)
+            val k0 = maxOf(0, ((centre - wdt) / binW).toInt())
+            val k1 = minOf(B - 1, ((centre + wdt) / binW).toInt() + 1)
+            for (k in k0..k1) {
+                val m = (1f - Math.abs(k * binW - centre) / wdt).coerceIn(0f, 1f) * strength
+                if (m > comb[k]) comb[k] = m
+            }
+        }
     }
 
     private fun clip(v: Float): Short {
