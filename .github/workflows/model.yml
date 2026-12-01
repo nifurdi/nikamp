@@ -18,6 +18,8 @@ jobs:
           python-version: '3.11'
       - name: Instaliraj alate
         run: pip install onnx onnxruntime huggingface_hub numpy librosa soundfile
+      - name: Dijagnostika
+        run: python tools/model/diag.py 2>&1 | tee out_diag.txt; mkdir -p out; cp out_diag.txt out/diag.txt
       - name: Pripremi model
         run: python tools/model/prepare.py
       - name: Objavi model
@@ -29,4 +31,5 @@ jobs:
           make_latest: false
           files: |
             out/report.txt
+            out/diag.txt
             out/htdemucs_small.onnx
