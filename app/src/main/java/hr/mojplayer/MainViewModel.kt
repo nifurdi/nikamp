@@ -237,7 +237,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     aiStatus = "Skidam AI model (98 MB, samo prvi put)"
                     Separator.downloadModel(ctx) { p -> viewModelScope.launch { aiProgress = p } }
                 }
-                val safe = prefs.getBoolean("ai_safe", false)
+                val safe = prefs.getBoolean("ai_safe2", false)
                 Separator.separate(ctx, t, safe) { st, p, eta ->
                     viewModelScope.launch { aiStatus = st; aiProgress = p; aiEta = eta }
                 }
@@ -413,7 +413,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (flag.exists()) {
             // prošli put se srušilo usred AI razdvajanja: idući put štedljivije
             flag.delete()
-            prefs.edit().putBoolean("ai_safe", true).apply()
+            prefs.edit().putBoolean("ai_safe2", true).apply()
             message = "Prošli put je AI razdvajanje zatvorilo aplikaciju (premalo memorije). Sada će raditi štedljivije, malo sporije."
         }
         AiStems.load(app)

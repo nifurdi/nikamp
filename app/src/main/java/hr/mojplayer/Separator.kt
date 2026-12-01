@@ -50,14 +50,43 @@ object AiStems {
  * poslije se dijelovi pale i gase trenutno.
  */
 object Separator {
-    const val MODEL_URL = "https://github.com/nifurdi/nikamp/releases/download/model-4/htdemucs_small.onnx"
-    const val MODEL_SIZE = 98_219_251L
+    const val MODEL_URL = "https://github.com/nifurdi/nikamp/releases/download/model-6/htdemucs_lite.onnx"
+    const val MODEL_SIZE = 97_883_883L
     const val SR = 44100
     const val SEG = 343_980
     const val FRAME_BYTES = AiStems.COUNT * 2 * 2   // 4 dijela × 2 kanala × 16 bita
 
-    fun modelFile(ctx: Context) = File(File(ctx.filesDir, "models").apply { mkdirs() }, "htdemucs_small.onnx")
-    fun hasModel(ctx: Context) = modelFile(ctx).length() == MODEL_SIZE
+    fun modelFile(ctx: Context) = File(File(ctx.filesDir, "models").apply { mkdirs() }, "htdemucs_lite.onnx")
+    fun hasModel(ctx: Context): Boolean {
+        // stari model (iz prve verzije) više ne treba
+        File(File(ctx.filesDir, "models"), "htdemucs_small.onnx").delete()
+        return modelFile(ctx).length() == MODEL_SIZE
+    }
+
+    /**
+     * DFT tablice (sin/cos s Hannovim prozorom) koje model treba.
+     * Računaju se ovdje, štedljivo, umjesto da su u modelu ili da ih model gradi pri učitavanju.
+     */
+    private fun dftTables(): Map<String, FloatBuffer> {
+        val n = 4096
+        val r = n / 2 + 1
+        val cosT = FloatArray(n) { Math.cos(2.0 * Math.PI * it / n).toFloat() }
+        val sinT = FloatArray(n) { Math.sin(2.0 * Math.PI * it / n).toFloat() }
+        val hann = FloatArray(n) { (0.5 - 0.5 * Math.cos(2.0 * Math.PI * it / n)).toFloat() }
+        fun buf() = ByteBuffer.allocateDirect(r * n * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+        val sc = buf(); val ss = buf(); val ic = buf(); val iss = buf()
+        for (k in 0 until r) {
+            val edge = if (k == 0 || k == r - 1) 1f else 2f
+            for (t in 0 until n) {
+                val m = (k * t) % n
+                val c = hann[t] * cosT[m] / 64f
+                val sn = hann[t] * sinT[m] / 64f
+                sc.put(c); ss.put(-sn); ic.put(c * edge); iss.put(-sn * edge)
+            }
+        }
+        listOf(sc, ss, ic, iss).forEach { it.rewind() }
+        return mapOf("stft_cos" to sc, "stft_sin" to ss, "istft_cos" to ic, "istft_sin" to iss)
+    }
     private fun stemsDir(ctx: Context) = File(ctx.filesDir, "stems").apply { mkdirs() }
     private fun safe(id: String) = Integer.toHexString(id.hashCode()) + "_" + id.length
     fun stemsFile(ctx: Context, trackId: String) = File(stemsDir(ctx), safe(trackId) + ".pcm")
@@ -136,7 +165,8 @@ object Separator {
         onProgress("Učitavam AI model", 0, -1)
         val env = OrtEnvironment.getEnvironment()
         val opts = OrtSession.SessionOptions()
-        opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+        // bez optimizacije grafa: optimizacija pri učitavanju kratko traži nekoliko GB memorije
+        opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.NO_OPT)
         // bez predmemorije memorije: manji vrh potrošnje RAM-a
         opts.setCPUArenaAllocator(false)
         opts.setMemoryPatternOptimization(false)
@@ -144,6 +174,8 @@ object Separator {
         busyFlag(ctx).writeText(track.id)
         val outFile = stemsFile(ctx, track.id)
         val part = File(outFile.parentFile, outFile.name + ".part")
+        val tableShape = longArrayOf(2049, 1, 4096)
+        val tables = dftTables().mapValues { (_, b) -> OnnxTensor.createTensor(env, b, tableShape) }
         try {
             env.createSession(modelFile(ctx).absolutePath, opts).use { session ->
                 val overlap = SEG / 10     // manje preklapanje = manje dijelova = brže
@@ -180,7 +212,7 @@ object Separator {
                             }
                         }
                         OnnxTensor.createTensor(env, FloatBuffer.wrap(input), shape).use { x ->
-                            session.run(mapOf("mix" to x)).use { res ->
+                            session.run(tables + ("mix" to x)).use { res ->
                                 val y = (res.get(0) as OnnxTensor).floatBuffer   // [1, 4, 2, SEG]
                                 for (sc in 0 until AiStems.COUNT * 2) {
                                     val base = sc * SEG
@@ -216,6 +248,7 @@ object Separator {
         } finally {
             part.delete()
             opts.close()
+            tables.values.forEach { it.close() }
             busyFlag(ctx).delete()
         }
         trimCache(ctx, track.id)
