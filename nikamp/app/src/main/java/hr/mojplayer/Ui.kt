@@ -1,0 +1,540 @@
+@file:OptIn(ExperimentalMaterial3Api::class)
+
+package hr.mojplayer
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.media3.common.Player
+import kotlin.math.roundToInt
+
+private val Coral = Color(0xFFFF6A4D)
+
+@Composable
+fun PlayerTheme(content: @Composable () -> Unit) {
+    val scheme = if (isSystemInDarkTheme()) darkColorScheme(
+        primary = Coral, onPrimary = Color(0xFF2A0D06),
+        background = Color(0xFF1B1220), onBackground = Color(0xFFF5E9DF),
+        surface = Color(0xFF1B1220), onSurface = Color(0xFFF5E9DF),
+        surfaceVariant = Color(0xFF2B1E31), onSurfaceVariant = Color(0xFFBBA7B5),
+        surfaceContainer = Color(0xFF261A2C),
+        secondaryContainer = Color(0xFF4A2F55), onSecondaryContainer = Color(0xFFF5E9DF)
+    ) else lightColorScheme(
+        primary = Color(0xFFD9472B), onPrimary = Color.White,
+        background = Color(0xFFF6EFE8), onBackground = Color(0xFF2A1830),
+        surface = Color(0xFFF6EFE8), onSurface = Color(0xFF2A1830),
+        surfaceVariant = Color(0xFFEDE1D7), onSurfaceVariant = Color(0xFF76606F),
+        surfaceContainer = Color(0xFFFFFAF5),
+        secondaryContainer = Color(0xFFF3D3C9), onSecondaryContainer = Color(0xFF2A1830)
+    )
+    MaterialTheme(colorScheme = scheme, content = content)
+}
+
+fun fmt(ms: Long): String {
+    val s = ms.coerceAtLeast(0L) / 1000
+    return "%d:%02d".format(s / 60, s % 60)
+}
+
+@Composable
+fun App(vm: MainViewModel) {
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    val snack = remember { SnackbarHostState() }
+    val msg = vm.message
+    LaunchedEffect(msg) {
+        if (msg != null) {
+            vm.message = null
+            snack.showSnackbar(msg)
+        }
+    }
+    val tabs: List<Pair<String, ImageVector>> = listOf(
+        "Traži" to Icons.Filled.Search,
+        "Pjesme" to Icons.Filled.LibraryMusic,
+        "Playliste" to Icons.Filled.QueueMusic,
+        "Zvuk" to Icons.Filled.Equalizer
+    )
+    Scaffold(
+        snackbarHost = { SnackbarHost(snack) },
+        bottomBar = {
+            Column {
+                if (vm.nowId != null) NowPlaying(vm)
+                NavigationBar {
+                    tabs.forEachIndexed { i, (label, icon) ->
+                        NavigationBarItem(
+                            selected = tab == i, onClick = { tab = i },
+                            icon = { Icon(icon, contentDescription = null) }, label = { Text(label) }
+                        )
+                    }
+                }
+            }
+        }
+    ) { pad ->
+        Box(Modifier.padding(pad).fillMaxSize()) {
+            when (tab) {
+                0 -> SearchScreen(vm)
+                1 -> LibraryScreen(vm)
+                2 -> PlaylistsScreen(vm)
+                else -> SoundScreen()
+            }
+        }
+    }
+}
+
+@Composable
+fun ScreenTitle(text: String, modifier: Modifier = Modifier) {
+    Text(text, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, modifier = modifier)
+}
+
+@Composable
+fun Hint(text: String) {
+    Text(text, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+// ---------------- svira sada ----------------
+
+@Composable
+fun NowPlaying(vm: MainViewModel) {
+    var showSleep by remember { mutableStateOf(false) }
+    var dragging by remember { mutableStateOf<Float?>(null) }
+    val on = MaterialTheme.colorScheme.primary
+    val off = MaterialTheme.colorScheme.onSurfaceVariant
+    Surface(color = MaterialTheme.colorScheme.surfaceVariant) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(vm.nowTitle, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(vm.nowArtist, style = MaterialTheme.typography.bodySmall, color = off, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                IconButton(onClick = { showSleep = true }) {
+                    Icon(Icons.Filled.Bedtime, "Timer za spavanje", tint = if (vm.sleepLabel != null) on else off)
+                }
+            }
+            val dur = vm.duration.coerceAtLeast(1L)
+            Slider(
+                value = dragging ?: (vm.position.toFloat() / dur).coerceIn(0f, 1f),
+                onValueChange = { dragging = it },
+                onValueChangeFinished = { dragging?.let { vm.seekTo((it * dur).toLong()) }; dragging = null }
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text(fmt(vm.position), style = MaterialTheme.typography.labelSmall, color = off)
+                IconButton(onClick = { vm.toggleShuffle() }) { Icon(Icons.Filled.Shuffle, "Nasumično", tint = if (vm.shuffle) on else off) }
+                IconButton(onClick = { vm.prev() }) { Icon(Icons.Filled.SkipPrevious, "Prethodna") }
+                FilledIconButton(onClick = { vm.togglePlay() }, modifier = Modifier.size(56.dp)) {
+                    Icon(if (vm.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (vm.isPlaying) "Pauza" else "Sviraj")
+                }
+                IconButton(onClick = { vm.next() }) { Icon(Icons.Filled.SkipNext, "Sljedeća") }
+                IconButton(onClick = { vm.cycleRepeat() }) {
+                    Icon(
+                        if (vm.repeat == Player.REPEAT_MODE_ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
+                        "Ponavljanje", tint = if (vm.repeat != Player.REPEAT_MODE_OFF) on else off
+                    )
+                }
+                Text(fmt(vm.duration), style = MaterialTheme.typography.labelSmall, color = off)
+            }
+            vm.sleepLabel?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = on) }
+        }
+    }
+    if (showSleep) {
+        val close = { showSleep = false }
+        AlertDialog(
+            onDismissRequest = close,
+            confirmButton = { TextButton(onClick = close) { Text("Zatvori") } },
+            title = { Text("Timer za spavanje") },
+            text = {
+                Column {
+                    listOf(15, 30, 45, 60).forEach { m ->
+                        TextButton(onClick = { vm.sleep(m); close() }) { Text("Za $m minuta") }
+                    }
+                    TextButton(onClick = { vm.sleep(-1); close() }) { Text("Na kraju ove pjesme") }
+                    TextButton(onClick = { vm.sleep(0); close() }) { Text("Isključi timer") }
+                }
+            }
+        )
+    }
+}
+
+// ---------------- traži ----------------
+
+@Composable
+fun SearchScreen(vm: MainViewModel) {
+    var showKey by remember { mutableStateOf(false) }
+    val focus = LocalFocusManager.current
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 12.dp, bottom = 8.dp)) {
+            ScreenTitle("Traži glazbu", Modifier.weight(1f))
+            IconButton(onClick = { showKey = true }) { Icon(Icons.Filled.Settings, "Postavke") }
+        }
+        OutlinedTextField(
+            value = vm.query, onValueChange = { vm.query = it },
+            modifier = Modifier.fillMaxWidth(), singleLine = true,
+            placeholder = { Text("Pjesma, izvođač ili grupa") },
+            leadingIcon = { Icon(Icons.Filled.Search, null) },
+            trailingIcon = {
+                if (vm.query.isNotEmpty()) IconButton(onClick = { vm.query = "" }) { Icon(Icons.Filled.Close, "Obriši") }
+            },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { focus.clearFocus(); vm.search() })
+        )
+        Spacer(Modifier.height(8.dp))
+        val err = vm.searchError
+        when {
+            vm.clientId.isBlank() -> KeyCard(vm)
+            vm.searching -> Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+            err != null -> Hint(err)
+            vm.results.isEmpty() -> Hint("Upiši ime pjesme, izvođača ili grupe i pritisni traži na tipkovnici. Skinute pjesme spremaju se u karticu Pjesme.")
+            else -> LazyColumn(Modifier.fillMaxSize()) {
+                items(vm.results, key = { it.id }) { r -> ResultRow(vm, r) }
+                item {
+                    Text(
+                        "Besplatna glazba pod Creative Commons licencom (Jamendo).",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 16.dp)
+                    )
+                }
+            }
+        }
+    }
+    if (showKey) {
+        var key by remember { mutableStateOf(vm.clientId) }
+        AlertDialog(
+            onDismissRequest = { showKey = false },
+            title = { Text("Jamendo ključ") },
+            text = {
+                OutlinedTextField(key, { key = it }, singleLine = true, label = { Text("Client ID") })
+            },
+            confirmButton = { TextButton(onClick = { vm.saveClientId(key); showKey = false }) { Text("Spremi") } },
+            dismissButton = { TextButton(onClick = { showKey = false }) { Text("Odustani") } }
+        )
+    }
+}
+
+@Composable
+fun KeyCard(vm: MainViewModel) {
+    var key by remember { mutableStateOf("") }
+    Card(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Još samo jedan korak", fontWeight = FontWeight.SemiBold)
+            Text(
+                "Za pretragu treba besplatni ključ (Client ID) s Jamenda. Upišeš ga samo jednom. " +
+                    "Kako ga dobiti piše u uputama koje si dobio uz aplikaciju.",
+                style = MaterialTheme.typography.bodyMedium
+            )
+            OutlinedTextField(key, { key = it }, singleLine = true, label = { Text("Client ID") }, modifier = Modifier.fillMaxWidth())
+            Button(onClick = { vm.saveClientId(key) }, enabled = key.isNotBlank()) { Text("Spremi ključ") }
+        }
+    }
+}
+
+@Composable
+fun ResultRow(vm: MainViewModel, r: JamTrack) {
+    val have = vm.lib.has(r.id)
+    val prog = vm.downloading[r.id]
+    ListItem(
+        headlineContent = { Text(r.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        supportingContent = { Text("${r.artist} · ${fmt(r.duration * 1000L)}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        trailingContent = {
+            when {
+                have -> IconButton(onClick = { vm.playDownloaded(r.id) }) {
+                    Icon(Icons.Filled.PlayCircle, "Skinuto, sviraj", tint = MaterialTheme.colorScheme.primary)
+                }
+                prog != null -> Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(progress = { prog / 100f }, modifier = Modifier.size(28.dp))
+                }
+                else -> IconButton(onClick = { vm.download(r) }) { Icon(Icons.Filled.Download, "Skini") }
+            }
+        }
+    )
+}
+
+// ---------------- pjesme ----------------
+
+@Composable
+fun TrackRow(t: Track, current: Boolean, onClick: () -> Unit, actions: @Composable RowScope.() -> Unit) {
+    ListItem(
+        modifier = Modifier.clickable(onClick = onClick),
+        headlineContent = {
+            Text(
+                t.title, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                color = if (current) MaterialTheme.colorScheme.primary else Color.Unspecified,
+                fontWeight = if (current) FontWeight.SemiBold else null
+            )
+        },
+        supportingContent = {
+            Text(
+                listOfNotNull(t.artist, if (t.durationMs > 0) fmt(t.durationMs) else null).joinToString(" · "),
+                maxLines = 1, overflow = TextOverflow.Ellipsis
+            )
+        },
+        trailingContent = { Row(content = actions) }
+    )
+}
+
+@Composable
+fun LibraryScreen(vm: MainViewModel) {
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) vm.importAll(uris)
+    }
+    var filter by rememberSaveable { mutableStateOf("") }
+    var addFor by remember { mutableStateOf<Track?>(null) }
+    var delFor by remember { mutableStateOf<Track?>(null) }
+    val list = vm.lib.tracks.filter { filter.isBlank() || (it.title + " " + it.artist).contains(filter, ignoreCase = true) }
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            ScreenTitle("Moje pjesme", Modifier.weight(1f))
+            FilledTonalButton(onClick = { pick.launch(arrayOf("audio/*")) }) {
+                Icon(Icons.Filled.Add, null)
+                Spacer(Modifier.width(6.dp))
+                Text("S mobitela")
+            }
+        }
+        if (vm.lib.tracks.size > 5) {
+            OutlinedTextField(
+                filter, { filter = it }, singleLine = true, placeholder = { Text("Filtriraj") },
+                leadingIcon = { Icon(Icons.Filled.FilterList, null) },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+            )
+        }
+        if (vm.importing) LinearProgressIndicator(Modifier.fillMaxWidth().padding(16.dp))
+        if (list.isEmpty()) {
+            Hint(if (vm.lib.tracks.isEmpty()) "Još nemaš pjesama. Potraži ih u kartici Traži ili dodaj glazbu koju već imaš na mobitelu." else "Ništa ne odgovara filtru.")
+        }
+        LazyColumn(Modifier.fillMaxSize()) {
+            items(list, key = { it.id }) { t ->
+                TrackRow(t, t.id == vm.nowId, onClick = { vm.play(list, list.indexOf(t)) }) {
+                    IconButton(onClick = { addFor = t }) { Icon(Icons.Filled.PlaylistAdd, "Dodaj u playlistu") }
+                    IconButton(onClick = { delFor = t }) { Icon(Icons.Filled.Delete, "Obriši") }
+                }
+            }
+        }
+    }
+    addFor?.let { t -> AddToPlaylistDialog(vm, t) { addFor = null } }
+    delFor?.let { t ->
+        AlertDialog(
+            onDismissRequest = { delFor = null },
+            title = { Text("Obrisati pjesmu?") },
+            text = { Text("„${t.title}” bit će obrisana iz aplikacije i iz svih playlista.") },
+            confirmButton = { TextButton(onClick = { vm.deleteTrack(t); delFor = null }) { Text("Obriši") } },
+            dismissButton = { TextButton(onClick = { delFor = null }) { Text("Odustani") } }
+        )
+    }
+}
+
+@Composable
+fun AddToPlaylistDialog(vm: MainViewModel, t: Track, onDismiss: () -> Unit) {
+    var newName by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Dodaj u playlistu") },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Zatvori") } },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                vm.lib.playlists.forEach { p ->
+                    TextButton(
+                        onClick = { vm.lib.addTo(p.id, t.id); vm.message = "Dodano u „${p.name}”"; onDismiss() },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text(p.name + if (t.id in p.ids) "  ✓" else "", Modifier.fillMaxWidth()) }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(newName, { newName = it }, Modifier.weight(1f), singleLine = true, placeholder = { Text("Nova playlista") })
+                    IconButton(onClick = {
+                        val n = newName.trim()
+                        if (n.isNotEmpty()) {
+                            val id = vm.lib.createPlaylist(n)
+                            vm.lib.addTo(id, t.id)
+                            vm.message = "Dodano u „$n”"
+                            onDismiss()
+                        }
+                    }) { Icon(Icons.Filled.Add, "Napravi i dodaj") }
+                }
+            }
+        }
+    )
+}
+
+// ---------------- playliste ----------------
+
+@Composable
+fun PlaylistsScreen(vm: MainViewModel) {
+    var open by rememberSaveable { mutableStateOf<String?>(null) }
+    val pl = vm.lib.playlists.find { it.id == open }
+    if (pl != null) {
+        PlaylistDetail(vm, pl) { open = null }
+        return
+    }
+    var name by rememberSaveable { mutableStateOf("") }
+    Column(Modifier.fillMaxSize()) {
+        ScreenTitle("Playliste", Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 8.dp))
+        Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(name, { name = it }, Modifier.weight(1f), singleLine = true, placeholder = { Text("Naziv nove playliste") })
+            Spacer(Modifier.width(8.dp))
+            Button(onClick = { if (name.isNotBlank()) { vm.lib.createPlaylist(name.trim()); name = "" } }) { Text("Napravi") }
+        }
+        if (vm.lib.playlists.isEmpty()) Hint("Nemaš još nijednu playlistu. Upiši naziv gore i dodirni Napravi.")
+        LazyColumn(Modifier.fillMaxSize()) {
+            items(vm.lib.playlists, key = { it.id }) { p ->
+                ListItem(
+                    modifier = Modifier.clickable { open = p.id },
+                    headlineContent = { Text(p.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    supportingContent = { Text(if (p.ids.size == 1) "1 pjesma" else "${p.ids.size} pjesama") },
+                    trailingContent = { IconButton(onClick = { vm.playPlaylist(p) }) { Icon(Icons.Filled.PlayArrow, "Sviraj") } }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun PlaylistDetail(vm: MainViewModel, pl: Playlist, onBack: () -> Unit) {
+    var confirm by remember { mutableStateOf(false) }
+    val ts = pl.ids.mapNotNull { id -> vm.lib.tracks.find { it.id == id } }
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Icon(Icons.Filled.ArrowBack, "Natrag") }
+            Text(pl.name, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            IconButton(onClick = { confirm = true }) { Icon(Icons.Filled.Delete, "Obriši playlistu") }
+        }
+        Button(onClick = { vm.playPlaylist(pl) }, enabled = ts.isNotEmpty(), modifier = Modifier.padding(horizontal = 16.dp)) {
+            Icon(Icons.Filled.PlayArrow, null)
+            Spacer(Modifier.width(6.dp))
+            Text("Sviraj sve")
+        }
+        if (ts.isEmpty()) Hint("Playlista je prazna. U kartici Pjesme dodirni ikonu za dodavanje pokraj pjesme.")
+        LazyColumn(Modifier.fillMaxSize()) {
+            itemsIndexed(ts, key = { i, t -> "$i-${t.id}" }) { i, t ->
+                TrackRow(t, t.id == vm.nowId, onClick = { vm.play(ts, i) }) {
+                    IconButton(onClick = { vm.lib.move(pl.id, i, -1) }, enabled = i > 0) { Icon(Icons.Filled.KeyboardArrowUp, "Pomakni gore") }
+                    IconButton(onClick = { vm.lib.move(pl.id, i, 1) }, enabled = i < ts.size - 1) { Icon(Icons.Filled.KeyboardArrowDown, "Pomakni dolje") }
+                    IconButton(onClick = { vm.lib.removeAt(pl.id, i) }) { Icon(Icons.Filled.Close, "Makni s playliste") }
+                }
+            }
+        }
+    }
+    if (confirm) {
+        AlertDialog(
+            onDismissRequest = { confirm = false },
+            title = { Text("Obrisati playlistu?") },
+            text = { Text("Pjesme ostaju u aplikaciji, briše se samo playlista „${pl.name}”.") },
+            confirmButton = { TextButton(onClick = { confirm = false; vm.lib.deletePlaylist(pl.id); onBack() }) { Text("Obriši") } },
+            dismissButton = { TextButton(onClick = { confirm = false }) { Text("Odustani") } }
+        )
+    }
+}
+
+// ---------------- zvuk / equalizer ----------------
+
+private val presetNames = mapOf(
+    "Normal" to "Normalno", "Classical" to "Klasika", "Dance" to "Ples", "Flat" to "Ravno",
+    "Folk" to "Folk", "Heavy Metal" to "Heavy metal", "Hip Hop" to "Hip hop", "Jazz" to "Jazz",
+    "Pop" to "Pop", "Rock" to "Rock"
+)
+
+@Composable
+fun SoundScreen() {
+    val ctx = LocalContext.current
+    var s by remember { mutableStateOf(EqSettings.load(ctx)) }
+    val update: (EqSettings) -> Unit = { n ->
+        AudioEngine.applySettings(n)
+        n.save(ctx)
+        s = n
+    }
+    val eq = AudioEngine.equalizer
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        ScreenTitle("Zvuk")
+        if (eq == null) {
+            Hint("Equalizer će se pojaviti kad pokreneš prvu pjesmu. Ako se ni tada ne pojavi, ovaj mobitel ga ne podržava.")
+        } else {
+            EqControls(eq, s, update)
+        }
+        Card {
+            Text(
+                "Glazba svira i kad ugasiš zaslon ili izađeš iz aplikacije. Upravljaš njome iz obavijesti i sa zaključanog zaslona. " +
+                    "Dok je zaslon ugašen, aplikacija ne crta ništa i ne koristi internet, nego radi samo zvuk, pa štedi bateriju.",
+                Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium
+            )
+        }
+    }
+}
+
+@Composable
+fun EqControls(eq: android.media.audiofx.Equalizer, s: EqSettings, update: (EqSettings) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        val n = eq.numberOfBands.toInt()
+        val min = eq.bandLevelRange[0].toInt()
+        val max = eq.bandLevelRange[1].toInt()
+        val levels = (0 until n).map { b ->
+            if (s.preset < 0 && b < s.levels.size) s.levels[b]
+            else try { eq.getBandLevel(b.toShort()).toInt() } catch (_: Exception) { 0 }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Equalizer", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            Switch(checked = s.enabled, onCheckedChange = { update(s.copy(enabled = it)) })
+        }
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            item {
+                FilterChip(selected = s.preset < 0, onClick = { update(s.copy(preset = -1, levels = levels)) }, label = { Text("Ručno") })
+            }
+            items((0 until eq.numberOfPresets.toInt()).toList()) { p ->
+                val raw = try { eq.getPresetName(p.toShort()) } catch (_: Exception) { "Postavka ${p + 1}" }
+                FilterChip(selected = s.preset == p, onClick = { update(s.copy(preset = p)) }, label = { Text(presetNames[raw] ?: raw) })
+            }
+        }
+        for (b in 0 until n) {
+            val hz = (try { eq.getCenterFreq(b.toShort()) } catch (_: Exception) { 0 }) / 1000
+            val label = when {
+                hz >= 1000 && hz % 1000 == 0 -> "${hz / 1000} kHz"
+                hz >= 1000 -> "%.1f kHz".format(hz / 1000f)
+                else -> "$hz Hz"
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(label, Modifier.width(72.dp), style = MaterialTheme.typography.bodySmall)
+                Slider(
+                    value = levels[b].toFloat().coerceIn(min.toFloat(), max.toFloat()),
+                    onValueChange = { v ->
+                        val l = levels.toMutableList()
+                        l[b] = v.roundToInt()
+                        update(s.copy(preset = -1, levels = l))
+                    },
+                    valueRange = min.toFloat()..max.toFloat(),
+                    enabled = s.enabled,
+                    modifier = Modifier.weight(1f)
+                )
+                Text("%+d dB".format(levels[b] / 100), Modifier.width(56.dp), style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        if (AudioEngine.bass != null) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Bas", Modifier.width(72.dp), style = MaterialTheme.typography.bodySmall)
+                Slider(
+                    value = s.bass.toFloat(), onValueChange = { update(s.copy(bass = it.roundToInt())) },
+                    valueRange = 0f..1000f, enabled = s.enabled, modifier = Modifier.weight(1f)
+                )
+                Text("${s.bass / 10}%", Modifier.width(56.dp), style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+}
