@@ -17,30 +17,22 @@ import onnxruntime as ort
 from huggingface_hub import hf_hub_download
 
 def fit_dft(W):
-    """Pokuša W[r, n] = a_r*w0[n]*cos(2*pi*k_r*n/N) + b_r*w0[n]*sin(...). Vraća (w0,a,b,k,err) ili None."""
+    """W[r, n] = a_r*hann[n]*cos(2*pi*r*n/N) + b_r*hann[n]*sin(2*pi*r*n/N) (periodični Hann)."""
     R, N = W.shape
-    if N < 256 or R < 64: return None
-    # prozor: redak s najviše energije na frekvenciji 0
-    F = np.abs(np.fft.rfft(W, axis=1))
-    ks = F.argmax(1)
-    dc = np.where(ks == 0)[0]
-    if len(dc) == 0: return None
-    r0 = dc[np.argmax(np.abs(W[dc]).sum(1))]
-    w0 = W[r0].astype(np.float64)
-    if np.abs(w0).max() == 0: return None
-    w0 = w0 / np.abs(w0).max()
+    if R != N // 2 + 1: return None
     n = np.arange(N)
+    w0 = 0.5 - 0.5 * np.cos(2 * np.pi * n / N)
+    ks = np.arange(R, dtype=np.int64)
     a = np.zeros(R); b = np.zeros(R); err = 0.0
+    W = W.astype(np.float64)
     for r in range(R):
-        k = ks[r]
-        ph = 2 * np.pi * ((k * n) % N) / N
-        C = w0 * np.cos(ph); S = w0 * np.sin(ph)
-        A = np.stack([C, S], 1)
-        coef, *_ = np.linalg.lstsq(A, W[r].astype(np.float64), rcond=None)
+        ph = 2 * np.pi * ((r * n) % N) / N
+        A = np.stack([w0 * np.cos(ph), w0 * np.sin(ph)], 1)
+        coef, *_ = np.linalg.lstsq(A, W[r], rcond=None)
         a[r], b[r] = coef
-        e = np.abs(A @ coef - W[r]).max()
-        err = max(err, e / (np.abs(W[r]).max() + 1e-12))
-    return w0.astype(np.float32), a.astype(np.float32), b.astype(np.float32), ks.astype(np.int64), err
+        e = np.abs(A @ coef - W[r]).max() / (np.abs(W).max() + 1e-12)
+        err = max(err, e)
+    return w0.astype(np.float32), a.astype(np.float32), b.astype(np.float32), ks, err
 
 def dft_nodes(name, shape, w0, a, b, ks, N):
     """Podgraf koji izračuna tablicu s imenom `name` i oblikom `shape`."""
@@ -93,25 +85,15 @@ try:
     new_inits, pre_nodes, replaced = [], [], 0
     for init in list(g.initializer):
         arr = numpy_helper.to_array(init)
-        if arr.dtype != np.float32 or arr.size < 1_000_000:
-            new_inits.append(init); continue
-        shape = arr.shape
-        W = arr.reshape(shape[0], -1) if arr.ndim >= 2 else None
-        res = fit_dft(W) if W is not None else None
-        if res is None and arr.ndim >= 2:
-            # možda je transponirano
-            Wt = arr.reshape(-1, shape[-1]).T if arr.ndim >= 2 else None
-            res_t = fit_dft(np.ascontiguousarray(arr.reshape(-1, shape[-1]))) if arr.ndim >= 2 else None
-            res = None
-            if res_t is not None: log("  (redci po zadnjoj osi) err", res_t[4])
-        if res is not None and res[4] < 1e-4 and W.shape[1] == shape[-1] if arr.ndim >= 2 else False:
-            w0, a, b, ks, err = res
-            ins, nds = dft_nodes(init.name, shape, w0, a, b, ks, W.shape[1])
-            new_inits.extend(ins); pre_nodes.extend(nds); replaced += 1
-            log("DFT zamijenjen %s %s rel.err %.2e" % (init.name, list(shape), err))
-        else:
-            if res is not None: log("nije DFT (err %.2e) %s %s" % (res[4], init.name, list(shape)))
-            new_inits.append(init)
+        if arr.dtype == np.float32 and arr.ndim == 3 and arr.shape[1] == 1 and arr.shape[2] == 4096 and arr.shape[0] == 2049:
+            res = fit_dft(arr[:, 0, :])
+            if res is not None and res[4] < 1e-5:
+                w0, a_, b_, ks, err = res
+                ins, nds = dft_nodes(init.name, arr.shape, w0, a_, b_, ks, 4096)
+                new_inits.extend(ins); pre_nodes.extend(nds); replaced += 1
+                log("DFT zamijenjen %s rel.err %.2e" % (init.name, err)); continue
+            log("NIJE zamijenjen", init.name, None if res is None else res[4])
+        new_inits.append(init)
     del g.initializer[:]; g.initializer.extend(new_inits)
 
     # ostale velike float težine -> fp16 + Cast
