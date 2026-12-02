@@ -63,36 +63,37 @@ b = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024
 np.save(sys.argv[2], o)
 print("datoteka %.0f MB, učitavanje %d MB %.1fs, rad %d MB %.1fs" % (__import__("os").path.getsize(sys.argv[1]) / 1e6, a, tl, b, tr))
 '''
-try:
-    log("onnxruntime", ort.__version__)
-    repo = "StemSplitio/htdemucs-6s-onnx"
-    files = list_repo_files(repo); log("files", files)
-    name = [f for f in files if f.endswith(".onnx") and "fp16" not in f][0]
-    src = hf_hub_download(repo, name)
-    s0 = ort.InferenceSession(src, providers=["CPUExecutionProvider"])
-    for i in s0.get_inputs(): log("ulaz", i.name, i.shape)
-    for o in s0.get_outputs(): log("izlaz", o.name, o.shape)
+if __name__ == "__main__":
     try:
-        inf = hf_hub_download(repo, "infer.py"); txt = open(inf).read()
-        for line in txt.splitlines():
-            if "SOURCES" in line or "sources" in line.lower() and "=" in line: log("infer:", line.strip())
-    except Exception as e: log("infer.py", e)
-    import librosa
-    y, sr = librosa.load(librosa.ex("fishin"), sr=44100, mono=False)
-    if y.ndim == 1: y = np.stack([y, y])
-    np.save("out/seg.npy", y[:, 44100 * 5: 44100 * 5 + 343980].astype(np.float32)[None])
-    ref = s0.run(None, {"mix": np.load("out/seg.npy")})[0]; del s0
-    lite(src, "out/htdemucs6_lite.onnx")
-    optimize("out/htdemucs6_lite.onnx", "out/htdemucs6_basic.onnx", ort.GraphOptimizationLevel.ORT_ENABLE_BASIC)
-    optimize("out/htdemucs6_lite.onnx", "out/htdemucs6_ext.onnx", ort.GraphOptimizationLevel.ORT_ENABLE_EXTENDED)
-    open("/tmp/mem.py", "w").write(MEM)
-    for f in ("htdemucs6_lite", "htdemucs6_basic", "htdemucs6_ext"):
-        r = subprocess.run([sys.executable, "/tmp/mem.py", "out/%s.onnx" % f, "/tmp/%s.npy" % f], capture_output=True, text=True)
-        log(f, r.stdout.strip(), r.stderr[-300:] if r.returncode else "")
-        if r.returncode == 0:
-            o = np.load("/tmp/%s.npy" % f)
-            log("   SDR po dijelu vs original:", ["%.0f" % (10 * np.log10((ref[0, i] ** 2).sum() / (((ref[0, i] - o[0, i]) ** 2).sum() + 1e-12))) for i in range(ref.shape[1])])
-    log("udio energije po dijelu:", ["%.2f" % ((ref[0, i] ** 2).sum() / (ref[0] ** 2).sum()) for i in range(ref.shape[1])])
-except Exception:
-    log(traceback.format_exc())
-rep.close()
+        log("onnxruntime", ort.__version__)
+        repo = "StemSplitio/htdemucs-6s-onnx"
+        files = list_repo_files(repo); log("files", files)
+        name = [f for f in files if f.endswith(".onnx") and "fp16" not in f][0]
+        src = hf_hub_download(repo, name)
+        s0 = ort.InferenceSession(src, providers=["CPUExecutionProvider"])
+        for i in s0.get_inputs(): log("ulaz", i.name, i.shape)
+        for o in s0.get_outputs(): log("izlaz", o.name, o.shape)
+        try:
+            inf = hf_hub_download(repo, "infer.py"); txt = open(inf).read()
+            for line in txt.splitlines():
+                if "SOURCES" in line or "sources" in line.lower() and "=" in line: log("infer:", line.strip())
+        except Exception as e: log("infer.py", e)
+        import librosa
+        y, sr = librosa.load(librosa.ex("fishin"), sr=44100, mono=False)
+        if y.ndim == 1: y = np.stack([y, y])
+        np.save("out/seg.npy", y[:, 44100 * 5: 44100 * 5 + 343980].astype(np.float32)[None])
+        ref = s0.run(None, {"mix": np.load("out/seg.npy")})[0]; del s0
+        lite(src, "out/htdemucs6_lite.onnx")
+        optimize("out/htdemucs6_lite.onnx", "out/htdemucs6_basic.onnx", ort.GraphOptimizationLevel.ORT_ENABLE_BASIC)
+        optimize("out/htdemucs6_lite.onnx", "out/htdemucs6_ext.onnx", ort.GraphOptimizationLevel.ORT_ENABLE_EXTENDED)
+        open("/tmp/mem.py", "w").write(MEM)
+        for f in ("htdemucs6_lite", "htdemucs6_basic", "htdemucs6_ext"):
+            r = subprocess.run([sys.executable, "/tmp/mem.py", "out/%s.onnx" % f, "/tmp/%s.npy" % f], capture_output=True, text=True)
+            log(f, r.stdout.strip(), r.stderr[-300:] if r.returncode else "")
+            if r.returncode == 0:
+                o = np.load("/tmp/%s.npy" % f)
+                log("   SDR po dijelu vs original:", ["%.0f" % (10 * np.log10((ref[0, i] ** 2).sum() / (((ref[0, i] - o[0, i]) ** 2).sum() + 1e-12))) for i in range(ref.shape[1])])
+        log("udio energije po dijelu:", ["%.2f" % ((ref[0, i] ** 2).sum() / (ref[0] ** 2).sum()) for i in range(ref.shape[1])])
+    except Exception:
+        log(traceback.format_exc())
+    rep.close()
