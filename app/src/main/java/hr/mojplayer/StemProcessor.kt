@@ -24,9 +24,6 @@ object Stems {
 
     val on = BooleanArray(COUNT) { true }
 
-    /** true dok svira pjesma razdvojena AI-jem: tada se zvuk ne dira. */
-    @Volatile var bypass = false
-
     fun load(ctx: Context) {
         val p = ctx.getSharedPreferences("stems2", Context.MODE_PRIVATE)
         for (i in 0 until COUNT) on[i] = p.getBoolean("s$i", true)
@@ -158,8 +155,12 @@ class StemProcessor : BaseAudioProcessor() {
         if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) {
             throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
         }
-        if (inputAudioFormat.channelCount !in 1..2) return AudioProcessor.AudioFormat.NOT_SET
         channels = inputAudioFormat.channelCount
+        if (channels == Separator.CHANNELS) {
+            // pjesma razdvojena AI-jem: 8 kanala miješamo u stereo prema uključenim instrumentima
+            return AudioProcessor.AudioFormat(inputAudioFormat.sampleRate, 2, C.ENCODING_PCM_16BIT)
+        }
+        if (channels !in 1..2) return AudioProcessor.AudioFormat.NOT_SET
         val rate = inputAudioFormat.sampleRate.toFloat()
         for (k in 0 until B) {
             val f = k * rate / N
@@ -181,12 +182,7 @@ class StemProcessor : BaseAudioProcessor() {
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
-        if (Stems.bypass) {
-            val out = replaceOutputBuffer(inputBuffer.remaining())
-            out.put(inputBuffer)
-            out.flip()
-            return
-        }
+        if (channels == Separator.CHANNELS) { mixAi(inputBuffer); return }
         val frameBytes = 2 * channels
         val frames = inputBuffer.remaining() / frameBytes
         if (frames == 0) { inputBuffer.position(inputBuffer.limit()); return }
@@ -204,11 +200,36 @@ class StemProcessor : BaseAudioProcessor() {
     }
 
     override fun onQueueEndOfStream() {
+        if (channels == Separator.CHANNELS) return
         val frameBytes = 2 * channels
         val zeros = N + CEN * H
         val hops = (inCount + zeros) / H
         val out = replaceOutputBuffer(hops * H * frameBytes)
         for (x in 0 until zeros) push(0f, 0f, out)
+        out.flip()
+    }
+
+    // glasnoće AI dijelova, glatko prate prekidače (~20 ms, bez pucketanja)
+    private val ag = FloatArray(AiStems.COUNT) { if (AiStems.on[it]) 1f else 0f }
+
+    private fun mixAi(inp: ByteBuffer) {
+        val frames = inp.remaining() / Separator.FRAME_BYTES
+        val out = replaceOutputBuffer(frames * 4)
+        var p = inp.position()
+        val target = FloatArray(AiStems.COUNT) { if (AiStems.on[it]) 1f else 0f }
+        for (f in 0 until frames) {
+            for (i in 0 until AiStems.COUNT) ag[i] += (target[i] - ag[i]) * 0.0012f
+            val d0 = inp.getShort(p).toFloat(); val d1 = inp.getShort(p + 2).toFloat()
+            val bs = inp.getShort(p + 4).toFloat(); val vo = inp.getShort(p + 6).toFloat()
+            val g0 = inp.getShort(p + 8).toFloat(); val g1 = inp.getShort(p + 10).toFloat()
+            val o0 = inp.getShort(p + 12).toFloat(); val o1 = inp.getShort(p + 14).toFloat()
+            val common = bs * ag[AiStems.BASS] + vo * ag[AiStems.VOCALS]
+            val l = common + d0 * ag[AiStems.DRUMS] + g0 * ag[AiStems.GUITAR] + o0 * ag[AiStems.OTHER]
+            val r = common + d1 * ag[AiStems.DRUMS] + g1 * ag[AiStems.GUITAR] + o1 * ag[AiStems.OTHER]
+            out.putShort(clip(l)); out.putShort(clip(r))
+            p += Separator.FRAME_BYTES
+        }
+        inp.position(inp.limit())
         out.flip()
     }
 

@@ -22,23 +22,27 @@ import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import kotlin.coroutines.coroutineContext
 
-/** Uključeni dijelovi pjesme razdvojene AI-jem. Redoslijed je redoslijed modela. */
+/**
+ * Uključeni dijelovi pjesme razdvojene AI-jem.
+ * Spremljeni zvuk ima 8 kanala: bubnjevi L/D, bas, vokal, gitara L/D, ostalo (klavir i dr.) L/D.
+ */
 object AiStems {
-    const val DRUMS = 0
-    const val BASS = 1
-    const val OTHER = 2
-    const val VOCALS = 3
-    const val COUNT = 4
+    const val VOCALS = 0
+    const val GUITAR = 1
+    const val DRUMS = 2
+    const val BASS = 3
+    const val OTHER = 4
+    const val COUNT = 5
 
     val on = BooleanArray(COUNT) { true }
 
     fun load(ctx: Context) {
-        val p = ctx.getSharedPreferences("aistems", Context.MODE_PRIVATE)
+        val p = ctx.getSharedPreferences("aistems6", Context.MODE_PRIVATE)
         for (i in 0 until COUNT) on[i] = p.getBoolean("s$i", true)
     }
 
     fun save(ctx: Context) {
-        val e = ctx.getSharedPreferences("aistems", Context.MODE_PRIVATE).edit()
+        val e = ctx.getSharedPreferences("aistems6", Context.MODE_PRIVATE).edit()
         for (i in 0 until COUNT) e.putBoolean("s$i", on[i])
         e.apply()
     }
@@ -46,21 +50,27 @@ object AiStems {
 
 /**
  * AI razdvajanje instrumenata (HT-Demucs, Meta, MIT licenca) na samom mobitelu.
- * Pjesma se razdvoji jednom na bubnjeve, bas, ostalo i vokal i spremi;
+ * Pjesma se razdvoji jednom na bubnjeve, bas, vokal, gitaru i ostalo i spremi;
  * poslije se dijelovi pale i gase trenutno.
  */
 object Separator {
-    const val MODEL_URL = "https://github.com/nifurdi/nikamp/releases/download/model-6/htdemucs_lite.onnx"
-    const val MODEL_SIZE = 97_883_883L
+    const val MODEL_URL = "https://github.com/nifurdi/nikamp/releases/download/model-8/htdemucs6_lite.onnx"
+    const val MODEL_SIZE = 68_701_128L
+    const val MODEL_STEMS = 6        // izlaz modela: bubnjevi, bas, ostalo, vokal, gitara, klavir
+    const val CHANNELS = 8           // spremljeni kanali
     const val SR = 44100
     const val SEG = 343_980
-    const val FRAME_BYTES = AiStems.COUNT * 2 * 2   // 4 dijela × 2 kanala × 16 bita
+    const val FRAME_BYTES = CHANNELS * 2
 
-    fun modelFile(ctx: Context) = File(File(ctx.filesDir, "models").apply { mkdirs() }, "htdemucs_lite.onnx")
-    fun hasModel(ctx: Context): Boolean {
-        // stari model (iz prve verzije) više ne treba
-        File(File(ctx.filesDir, "models"), "htdemucs_small.onnx").delete()
-        return modelFile(ctx).length() == MODEL_SIZE
+    fun modelFile(ctx: Context) = File(File(ctx.filesDir, "models").apply { mkdirs() }, "htdemucs6_lite.onnx")
+    fun hasModel(ctx: Context) = modelFile(ctx).length() == MODEL_SIZE
+
+    /** Briše stare modele i pjesme razdvojene starim modelom (drugačiji raspored, bez gitare). */
+    fun cleanupOld(ctx: Context) {
+        val m = File(ctx.filesDir, "models")
+        File(m, "htdemucs_small.onnx").delete()
+        File(m, "htdemucs_lite.onnx").delete()
+        File(ctx.filesDir, "stems").listFiles { f -> f.name.endsWith(".pcm") }?.forEach { it.delete() }
     }
 
     /**
@@ -89,14 +99,14 @@ object Separator {
     }
     private fun stemsDir(ctx: Context) = File(ctx.filesDir, "stems").apply { mkdirs() }
     private fun safe(id: String) = Integer.toHexString(id.hashCode()) + "_" + id.length
-    fun stemsFile(ctx: Context, trackId: String) = File(stemsDir(ctx), safe(trackId) + ".pcm")
+    fun stemsFile(ctx: Context, trackId: String) = File(stemsDir(ctx), safe(trackId) + ".s6")
     fun hasStems(ctx: Context, trackId: String) = stemsFile(ctx, trackId).exists()
     fun deleteStems(ctx: Context, trackId: String) { stemsFile(ctx, trackId).delete() }
 
     /** Briše najstarije razdvojene pjesme ako zauzimaju više od ~1,5 GB. */
     fun trimCache(ctx: Context, keepId: String?) {
         val keep = keepId?.let { stemsFile(ctx, it).name }
-        val files = stemsDir(ctx).listFiles { f -> f.name.endsWith(".pcm") }?.sortedBy { it.lastModified() } ?: return
+        val files = stemsDir(ctx).listFiles { f -> f.name.endsWith(".s6") }?.sortedBy { it.lastModified() } ?: return
         var total = files.sumOf { it.length() }
         for (f in files) {
             if (total <= 1_500_000_000L) break
@@ -187,7 +197,7 @@ object Separator {
                     window[i] = v
                     window[SEG - 1 - i] = v
                 }
-                val acc = Array(AiStems.COUNT * 2) { FloatArray(SEG) }
+                val acc = Array(MODEL_STEMS * 2) { FloatArray(SEG) }
                 val wsum = FloatArray(SEG)
                 val input = FloatArray(2 * SEG)
                 val shape = longArrayOf(1, 2, SEG.toLong())
@@ -213,8 +223,8 @@ object Separator {
                         }
                         OnnxTensor.createTensor(env, FloatBuffer.wrap(input), shape).use { x ->
                             session.run(tables + ("mix" to x)).use { res ->
-                                val y = (res.get(0) as OnnxTensor).floatBuffer   // [1, 4, 2, SEG]
-                                for (sc in 0 until AiStems.COUNT * 2) {
+                                val y = (res.get(0) as OnnxTensor).floatBuffer   // [1, 6, 2, SEG]
+                                for (sc in 0 until MODEL_STEMS * 2) {
                                     val base = sc * SEG
                                     val a = acc[sc]
                                     for (t in 0 until clen) a[t] += y.get(base + t) * window[t]
@@ -226,11 +236,13 @@ object Separator {
                         val fin = if (i == nChunks - 1) clen else minOf(stride, clen)
                         outBuf.clear()
                         for (t in 0 until fin) {
-                            val w = if (wsum[t] > 1e-8f) wsum[t] else 1e-8f
-                            for (sc in 0 until AiStems.COUNT * 2) {
-                                val v = acc[sc][t] / w * 32767f
-                                outBuf.putShort((if (v > 32767f) 32767f else if (v < -32768f) -32768f else v).toInt().toShort())
-                            }
+                            val k = 32767f / (if (wsum[t] > 1e-8f) wsum[t] else 1e-8f)
+                            // model: 0 bubnjevi, 1 bas, 2 ostalo, 3 vokal, 4 gitara, 5 klavir (×2 kanala)
+                            outBuf.putShort(pcm16(acc[0][t] * k)); outBuf.putShort(pcm16(acc[1][t] * k))
+                            outBuf.putShort(pcm16((acc[2][t] + acc[3][t]) * 0.5f * k))
+                            outBuf.putShort(pcm16((acc[6][t] + acc[7][t]) * 0.5f * k))
+                            outBuf.putShort(pcm16(acc[8][t] * k)); outBuf.putShort(pcm16(acc[9][t] * k))
+                            outBuf.putShort(pcm16((acc[4][t] + acc[10][t]) * k)); outBuf.putShort(pcm16((acc[5][t] + acc[11][t]) * k))
                         }
                         outBuf.flip()
                         while (outBuf.hasRemaining()) ch.write(outBuf)
@@ -253,6 +265,8 @@ object Separator {
         }
         trimCache(ctx, track.id)
     }
+
+    private fun pcm16(v: Float): Short = (if (v > 32767f) 32767f else if (v < -32768f) -32768f else v).toInt().toShort()
 
     // ---------- dekodiranje pjesme u 16-bitni stereo na 44,1 kHz ----------
 

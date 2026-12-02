@@ -632,9 +632,10 @@ private data class AiInfo(val idx: Int, val icon: ImageVector, val name: String,
 
 private val aiList = listOf(
     AiInfo(AiStems.VOCALS, Icons.Filled.Mic, "Vokal", "Pjevač i prateći vokali"),
+    AiInfo(AiStems.GUITAR, Icons.Filled.MusicNote, "Gitara", "Električna i akustična gitara"),
     AiInfo(AiStems.DRUMS, Icons.Filled.Album, "Bubnjevi", "Bas bubanj, doboš, činele"),
     AiInfo(AiStems.BASS, Icons.Filled.GraphicEq, "Bas gitara", "Bas i duboki tonovi"),
-    AiInfo(AiStems.OTHER, Icons.Filled.MusicNote, "Ostali instrumenti", "Gitare, klavir, klavijature, gudači")
+    AiInfo(AiStems.OTHER, Icons.Filled.Piano, "Ostali instrumenti", "Klavir, klavijature, gudači, puhači")
 )
 
 @Composable
@@ -647,12 +648,13 @@ fun AiInstruments(vm: MainViewModel) {
         "Sve" to List(AiStems.COUNT) { true },
         "Bez vokala (karaoke)" to without(AiStems.VOCALS),
         "Samo vokal" to only(AiStems.VOCALS),
+        "Samo gitara" to only(AiStems.GUITAR),
+        "Bez gitare" to without(AiStems.GUITAR),
         "Samo bubnjevi" to only(AiStems.DRUMS),
-        "Samo bas" to only(AiStems.BASS),
-        "Samo instrumenti" to only(AiStems.OTHER),
         "Bez bubnjeva" to without(AiStems.DRUMS),
+        "Samo bas" to only(AiStems.BASS),
         "Bez basa" to without(AiStems.BASS),
-        "Bez instrumenata" to without(AiStems.OTHER)
+        "Vokal i gitara" to only(AiStems.VOCALS, AiStems.GUITAR)
     )
     Text(
         "Ova pjesma je razdvojena AI-jem. Pali i gasi dijelove u bilo kojoj kombinaciji.",
@@ -683,8 +685,8 @@ fun AiSeparateCard(vm: MainViewModel) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("AI razdvajanje", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleMedium)
             Text(
-                "Čisto odvaja vokal, bubnjeve, bas i ostale instrumente. Pjesma se razdvaja samo jednom i to traje nekoliko minuta. " +
-                    "Prvi put se skida AI model od 98 MB. Dok traje, drži aplikaciju otvorenom.",
+                "Čisto odvaja vokal, gitaru, bubnjeve, bas i ostale instrumente. Pjesma se razdvaja samo jednom; " +
+                    "poslije se instrumenti pale i gase trenutno. Prvi put se skida AI model od 69 MB. Dok traje, drži aplikaciju otvorenom.",
                 style = MaterialTheme.typography.bodyMedium
             )
             if (busy != null) {

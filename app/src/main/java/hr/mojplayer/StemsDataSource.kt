@@ -17,7 +17,8 @@ import java.io.RandomAccessFile
 fun stemsUri(trackId: String): Uri = Uri.Builder().scheme("stems").authority("x").appendQueryParameter("id", trackId).build()
 
 /**
- * Pjesmu razdvojenu AI-jem pušta kao WAV koji se miješa u hodu od uključenih dijelova.
+ * Pjesmu razdvojenu AI-jem pušta kao 8-kanalni WAV. Kanale u stereo miješa StemProcessor
+ * prema uključenim instrumentima, pa je paljenje i gašenje trenutno.
  */
 @OptIn(UnstableApi::class)
 class StemsDataSource(private val ctx: Context) : BaseDataSource(false) {
@@ -25,10 +26,8 @@ class StemsDataSource(private val ctx: Context) : BaseDataSource(false) {
     private var uri: Uri? = null
     private var pos = 0L
     private var remaining = 0L
-    private var frames = 0L
     private val header = ByteArray(44)
     private var opened = false
-    private var stemBuf = ByteArray(0)
 
     override fun open(dataSpec: DataSpec): Long {
         transferInitializing(dataSpec)
@@ -37,8 +36,7 @@ class StemsDataSource(private val ctx: Context) : BaseDataSource(false) {
         val f = Separator.stemsFile(ctx, id)
         if (!f.exists()) throw IOException("Razdvojena pjesma ne postoji")
         raf = RandomAccessFile(f, "r")
-        frames = f.length() / Separator.FRAME_BYTES
-        val dataLen = frames * 4
+        val dataLen = f.length() / Separator.FRAME_BYTES * Separator.FRAME_BYTES
         writeHeader(dataLen)
         val total = 44 + dataLen
         pos = dataSpec.position
@@ -56,9 +54,9 @@ class StemsDataSource(private val ctx: Context) : BaseDataSource(false) {
         i32(4, 36 + dataLen)
         "WAVE".toByteArray().copyInto(header, 8)
         "fmt ".toByteArray().copyInto(header, 12)
-        i32(16, 16); i16(20, 1); i16(22, 2)
-        i32(24, Separator.SR.toLong()); i32(28, Separator.SR * 4L)
-        i16(32, 4); i16(34, 16)
+        i32(16, 16); i16(20, 1); i16(22, Separator.CHANNELS)
+        i32(24, Separator.SR.toLong()); i32(28, Separator.SR.toLong() * Separator.FRAME_BYTES)
+        i16(32, Separator.FRAME_BYTES); i16(34, 16)
         "data".toByteArray().copyInto(header, 36)
         i32(40, dataLen)
     }
@@ -66,42 +64,16 @@ class StemsDataSource(private val ctx: Context) : BaseDataSource(false) {
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         if (length == 0) return 0
         if (remaining == 0L) return C.RESULT_END_OF_INPUT
-        val n = minOf(length.toLong(), remaining, 64L * 1024).toInt()
+        val n = minOf(length.toLong(), remaining).toInt()
         val written: Int
         if (pos < 44) {
             written = minOf(n, (44 - pos).toInt())
             System.arraycopy(header, pos.toInt(), buffer, offset, written)
         } else {
-            val d = pos - 44
-            val startFrame = d / 4
-            val inFrame = (d % 4).toInt()
-            var count = ((inFrame + n + 3) / 4).toLong()
-            count = minOf(count, frames - startFrame)
-            if (count <= 0) return C.RESULT_END_OF_INPUT
-            val bytes = (count * Separator.FRAME_BYTES).toInt()
-            if (stemBuf.size < bytes) stemBuf = ByteArray(bytes)
             val r = raf!!
-            r.seek(startFrame * Separator.FRAME_BYTES)
-            r.readFully(stemBuf, 0, bytes)
-            val g = FloatArray(AiStems.COUNT) { if (AiStems.on[it]) 1f else 0f }
-            val mixed = ByteArray((count * 4).toInt())
-            for (f in 0 until count.toInt()) {
-                val base = f * Separator.FRAME_BYTES
-                var l = 0f
-                var rr = 0f
-                for (s in 0 until AiStems.COUNT) {
-                    if (g[s] == 0f) continue
-                    val o = base + s * 4
-                    l += ((stemBuf[o].toInt() and 0xFF) or (stemBuf[o + 1].toInt() shl 8)).toShort().toFloat()
-                    rr += ((stemBuf[o + 2].toInt() and 0xFF) or (stemBuf[o + 3].toInt() shl 8)).toShort().toFloat()
-                }
-                val li = l.coerceIn(-32768f, 32767f).toInt()
-                val ri = rr.coerceIn(-32768f, 32767f).toInt()
-                mixed[f * 4] = (li and 0xFF).toByte(); mixed[f * 4 + 1] = ((li shr 8) and 0xFF).toByte()
-                mixed[f * 4 + 2] = (ri and 0xFF).toByte(); mixed[f * 4 + 3] = ((ri shr 8) and 0xFF).toByte()
-            }
-            written = minOf(n, mixed.size - inFrame)
-            System.arraycopy(mixed, inFrame, buffer, offset, written)
+            r.seek(pos - 44)
+            written = r.read(buffer, offset, n)
+            if (written <= 0) return C.RESULT_END_OF_INPUT
         }
         pos += written
         remaining -= written

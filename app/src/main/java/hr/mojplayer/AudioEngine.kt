@@ -19,7 +19,6 @@ import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.MediaCodecAudioRenderer
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.common.MediaItem
 
 /**
  * Jedan zajednički player za cijelu aplikaciju, s equalizerom i timerom za spavanje.
@@ -69,11 +68,6 @@ object AudioEngine {
             .build()
         p.setAudioSessionId(sessionId)
         p.addListener(object : Player.Listener {
-            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                // pjesma razdvojena AI-jem ne ide kroz brzo razdvajanje
-                Stems.bypass = mediaItem?.localConfiguration?.uri?.scheme == "stems"
-            }
-
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM && sleepAtEnd) {
                     sleepAtEnd = false

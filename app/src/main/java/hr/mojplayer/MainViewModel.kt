@@ -234,7 +234,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             wl.acquire(2 * 60 * 60 * 1000L)
             try {
                 if (!Separator.hasModel(ctx)) {
-                    aiStatus = "Skidam AI model (98 MB, samo prvi put)"
+                    aiStatus = "Skidam AI model (69 MB, samo prvi put)"
                     Separator.downloadModel(ctx) { p -> viewModelScope.launch { aiProgress = p } }
                 }
                 val safe = prefs.getBoolean("ai_safe2", false)
@@ -284,8 +284,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         values.forEachIndexed { i, v -> AiStems.on[i] = v }
         AiStems.save(getApplication())
         aiVersion++
-        // isprazni međuspremnik da se promjena čuje odmah
-        controller?.let { c -> if (hasStems(nowId)) c.seekTo(c.currentPosition) }
     }
 
     fun importAll(uris: List<Uri>) {
@@ -417,6 +415,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             message = "Prošli put je AI razdvajanje zatvorilo aplikaciju (premalo memorije). Sada će raditi štedljivije, malo sporije."
         }
         AiStems.load(app)
+        Separator.cleanupOld(app)
         checkUpdate(false)
     }
 }
