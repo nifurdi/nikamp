@@ -2,7 +2,7 @@ name: Izgradi nikamp APK
 
 on:
   push:
-    paths-ignore: ['tools/**', '.github/workflows/model.yml', '.github/workflows/probe.yml']
+    paths-ignore: ['tools/**', '.github/workflows/model.yml', '.github/workflows/probe.yml', '.github/workflows/sources.yml']
   workflow_dispatch:
 
 permissions:

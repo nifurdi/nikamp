@@ -1,0 +1,26 @@
+name: Ispitaj izvore glazbe
+
+on:
+  push:
+    paths: ['tools/sources/**']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python tools/sources/probe.py || true
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: sources-${{ github.run_number }}
+          name: izvori ${{ github.run_number }}
+          prerelease: true
+          make_latest: false
+          files: out/sources.txt
