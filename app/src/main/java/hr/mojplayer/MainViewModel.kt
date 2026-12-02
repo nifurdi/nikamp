@@ -83,6 +83,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         controller = c
         c.addListener(listener)
         sync(c)
+        trySwap()
         poll?.cancel()
         poll = viewModelScope.launch {
             while (isActive) {
@@ -215,53 +216,54 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var aiEta by mutableIntStateOf(-1)
         private set
     var crashText by mutableStateOf<String?>(null)
-    private var aiJob: Job? = null
     private val prefs = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
     fun hasStems(id: String?): Boolean = id != null && Separator.hasStems(getApplication(), id)
 
+    /** Pokreće AI razdvajanje u pozadini (radi i kad se aplikacija spusti). */
     fun separateCurrent() {
         val id = nowId ?: run { message = "Prvo pusti pjesmu"; return }
-        val t = lib.tracks.find { it.id == id } ?: run { message = "Ova pjesma nije u tvojim pjesmama"; return }
+        if (lib.tracks.none { it.id == id }) { message = "Ova pjesma nije u tvojim pjesmama"; return }
         if (aiBusyId != null) return
-        val ctx = getApplication<Application>()
         aiBusyId = id
-        aiStatus = "Pripremam…"
-        aiProgress = 0
-        aiJob = viewModelScope.launch {
-            val pm = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager
-            val wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "nikamp:razdvajanje")
-            wl.acquire(2 * 60 * 60 * 1000L)
-            try {
-                if (!Separator.hasModel(ctx)) {
-                    aiStatus = "Skidam AI model (69 MB, samo prvi put)"
-                    Separator.downloadModel(ctx) { p -> viewModelScope.launch { aiProgress = p } }
+        aiStatus = "Pripremam"
+        SeparationService.start(getApplication(), id)
+    }
+
+    fun cancelSeparation() {
+        SeparationService.cancel(getApplication())
+    }
+
+    private var handledDone = 0
+    private var pendingSwap: String? = null
+
+    private fun observeSeparation() {
+        viewModelScope.launch {
+            SepState.state.collect { st ->
+                aiBusyId = st.trackId
+                aiStatus = st.status
+                aiProgress = st.progress
+                aiEta = st.eta
+                if (st.doneSeq != handledDone) {
+                    handledDone = st.doneSeq
+                    stemsVersion++
+                    pendingSwap = st.doneId
+                    trySwap()
+                    message = "Razdvojeno! Sad možeš paliti i gasiti instrumente."
                 }
-                val safe = prefs.getBoolean("ai_safe2", false)
-                Separator.separate(ctx, t, safe) { st, p, eta ->
-                    viewModelScope.launch { aiStatus = st; aiProgress = p; aiEta = eta }
+                st.error?.let { e ->
+                    message = e
+                    SepState.update { it.copy(error = null) }
                 }
-                stemsVersion++
-                swapToStems(t)
-                message = "Razdvojeno! Sad možeš paliti i gasiti instrumente."
-            } catch (e: CancellationException) {
-                message = "Razdvajanje prekinuto"
-            } catch (e: OutOfMemoryError) {
-                message = "Mobitel nema dovoljno memorije za AI razdvajanje"
-            } catch (e: Throwable) {
-                message = "Razdvajanje nije uspjelo: ${e.message ?: e.javaClass.simpleName}"
-            } finally {
-                if (wl.isHeld) wl.release()
-                aiBusyId = null
-                aiStatus = ""
-                aiProgress = 0
-                aiEta = -1
             }
         }
     }
 
-    fun cancelSeparation() {
-        aiJob?.cancel()
+    private fun trySwap() {
+        val id = pendingSwap ?: return
+        if (controller == null) return
+        lib.tracks.find { it.id == id }?.let { swapToStems(it) }
+        pendingSwap = null
     }
 
     private fun swapToStems(t: Track) {
@@ -408,7 +410,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val crash = File(app.filesDir, "crash.txt")
         if (crash.exists()) { crashText = crash.readText(); crash.delete() }
         val flag = Separator.busyFlag(app)
-        if (flag.exists()) {
+        if (flag.exists() && SepState.state.value.trackId == null) {
             // prošli put se srušilo usred AI razdvajanja: idući put štedljivije
             flag.delete()
             prefs.edit().putBoolean("ai_safe2", true).apply()
@@ -416,6 +418,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         AiStems.load(app)
         Separator.cleanupOld(app)
+        observeSeparation()
         checkUpdate(false)
     }
 }

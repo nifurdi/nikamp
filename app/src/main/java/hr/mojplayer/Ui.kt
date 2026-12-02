@@ -686,7 +686,8 @@ fun AiSeparateCard(vm: MainViewModel) {
             Text("AI razdvajanje", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleMedium)
             Text(
                 "Čisto odvaja vokal, gitaru, bubnjeve, bas i ostale instrumente. Pjesma se razdvaja samo jednom; " +
-                    "poslije se instrumenti pale i gase trenutno. Prvi put se skida AI model od 69 MB. Dok traje, drži aplikaciju otvorenom.",
+                    "poslije se instrumenti pale i gase trenutno. Prvi put se skida AI model od 69 MB. " +
+                    "Razdvajanje radi u pozadini: možeš spustiti aplikaciju, a napredak vidiš u obavijesti.",
                 style = MaterialTheme.typography.bodyMedium
             )
             if (busy != null) {
@@ -705,7 +706,11 @@ fun AiSeparateCard(vm: MainViewModel) {
                 else LinearProgressIndicator(progress = { vm.aiProgress / 100f }, modifier = Modifier.fillMaxWidth())
                 TextButton(onClick = { vm.cancelSeparation() }) { Text("Prekini") }
             } else {
-                Button(onClick = { vm.separateCurrent() }) {
+                val notifPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { vm.separateCurrent() }
+                Button(onClick = {
+                    if (android.os.Build.VERSION.SDK_INT >= 33) notifPerm.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                    else vm.separateCurrent()
+                }) {
                     Icon(Icons.Filled.AutoAwesome, null)
                     Spacer(Modifier.width(8.dp))
                     Text("Razdvoji ovu pjesmu")
