@@ -1,3 +1,4 @@
+# v2
 """Pomaže li Wienerovo pročišćavanje nakon AI razdvajanja? Mjeri na probnoj pjesmi s poznatim dijelovima."""
 import os, sys, time, subprocess
 import numpy as np
