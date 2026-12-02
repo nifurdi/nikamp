@@ -2,7 +2,7 @@ name: Pripremi AI model
 
 on:
   push:
-    paths: ['tools/model/**']
+    paths: ['tools/model/prepare*.py']
   workflow_dispatch:
 
 permissions:
