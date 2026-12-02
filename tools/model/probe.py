@@ -26,10 +26,8 @@ print("load %d MB (%.1fs) run %d MB (%.1fs, again %.1fs)" % (a, tl, b, tr, tr2))
 open("/tmp/m.py", "w").write(code)
 r = subprocess.run([sys.executable, "-c", "import resource,onnxruntime,numpy;print(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss//1024,'MB baseline')"], capture_output=True, text=True)
 log("baseline:", r.stdout.strip())
-m = "out/htdemucs_lite.onnx"
-for lvl in ("none", "basic", "ext", "all"):
-    for arena in ("0",):
-        for prep in ("0", "1"):
-            r = subprocess.run([sys.executable, "/tmp/m.py", m, lvl, arena, prep], capture_output=True, text=True)
-            log("opt=%s arena=%s noprepack=%s ->" % (lvl, arena, prep), r.stdout.strip(), r.stderr[-300:] if r.returncode else "")
+for m in ("out/htdemucs6_lite.onnx", "out/htdemucs6_basic.onnx", "out/htdemucs6_ext.onnx"):
+    for th in ("4",):
+        r = subprocess.run([sys.executable, "/tmp/m.py", m, "none", "0", "0"], capture_output=True, text=True)
+        log(os.path.basename(m), "->", r.stdout.strip(), r.stderr[-300:] if r.returncode else "")
 rep.close()
