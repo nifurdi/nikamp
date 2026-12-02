@@ -17,9 +17,9 @@ jobs:
         with:
           python-version: '3.11'
       - name: Instaliraj alate
-        run: pip install onnx onnxruntime huggingface_hub numpy librosa soundfile
+        run: pip install onnx "onnxruntime==1.20.1" huggingface_hub "numpy<2" librosa soundfile
       - name: Pripremi model
-        run: python tools/model/prepare.py
+        run: python tools/model/prepare6.py
       - name: Objavi model
         uses: softprops/action-gh-release@v2
         with:
@@ -29,4 +29,6 @@ jobs:
           make_latest: false
           files: |
             out/report.txt
-            out/htdemucs_lite.onnx
+            out/htdemucs6_lite.onnx
+            out/htdemucs6_basic.onnx
+            out/htdemucs6_ext.onnx
