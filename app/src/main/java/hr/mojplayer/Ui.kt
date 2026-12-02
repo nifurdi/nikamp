@@ -614,13 +614,14 @@ private val stemList = listOf(
 fun InstrumentsScreen(vm: MainViewModel) {
     val cur = vm.nowId
     @Suppress("UNUSED_VARIABLE") val refresh = vm.stemsVersion
-    val ai = vm.hasStems(cur)
+    val ver = vm.aiVersionOf(cur)
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         ScreenTitle("Instrumenti")
         if (cur == null) {
             Hint("Pusti pjesmu, pa ovdje biraš koji instrumenti sviraju.")
-        } else if (ai) {
-            AiInstruments(vm)
+        } else if (ver != 0) {
+            AiInstruments(vm, ver)
+            if (ver == 6) AiSeparateCard(vm, again = true)
         } else {
             AiSeparateCard(vm)
             QuickInstruments()
@@ -631,41 +632,61 @@ fun InstrumentsScreen(vm: MainViewModel) {
 private data class AiInfo(val idx: Int, val icon: ImageVector, val name: String, val desc: String)
 
 private val aiList = listOf(
-    AiInfo(AiStems.VOCALS, Icons.Filled.Mic, "Vokal", "Pjevač i prateći vokali"),
+    AiInfo(AiStems.LEAD, Icons.Filled.Mic, "Glavni vokal", "Pjevač u sredini"),
+    AiInfo(AiStems.BACK, Icons.Filled.RecordVoiceOver, "Prateći vokali", "Back vokali, zborovi, jeka vokala"),
     AiInfo(AiStems.GUITAR, Icons.Filled.MusicNote, "Gitara", "Električna i akustična gitara"),
+    AiInfo(AiStems.KEYS, Icons.Filled.Piano, "Klavir i klavijature", "Klavir, synth, orgulje"),
     AiInfo(AiStems.DRUMS, Icons.Filled.Album, "Bubnjevi", "Bas bubanj, doboš, činele"),
     AiInfo(AiStems.BASS, Icons.Filled.GraphicEq, "Bas gitara", "Bas i duboki tonovi"),
-    AiInfo(AiStems.OTHER, Icons.Filled.Piano, "Ostali instrumenti", "Klavir, klavijature, gudači, puhači")
+    AiInfo(AiStems.OTHER, Icons.Filled.LibraryMusic, "Ostali instrumenti", "Gudači, puhači i ostalo"),
+    AiInfo(AiStems.CROWD, Icons.Filled.Groups, "Publika i šum", "Žamor, pljesak, šum dvorane")
 )
 
+/** Stari format (.s6) ima samo ove dijelove. */
+private val oldList = setOf(AiStems.LEAD, AiStems.GUITAR, AiStems.DRUMS, AiStems.BASS, AiStems.OTHER)
+
 @Composable
-fun AiInstruments(vm: MainViewModel) {
+fun AiInstruments(vm: MainViewModel, ver: Int) {
     @Suppress("UNUSED_VARIABLE") val refresh = vm.aiVersion
     val on = AiStems.on.toList()
+    val rows = if (ver == 8) aiList else aiList.filter { it.idx in oldList }
     fun only(vararg idx: Int) = List(AiStems.COUNT) { it in idx }
     fun without(vararg idx: Int) = List(AiStems.COUNT) { it !in idx }
     val presets: List<Pair<String, List<Boolean>>> = listOf(
         "Sve" to List(AiStems.COUNT) { true },
-        "Bez vokala (karaoke)" to without(AiStems.VOCALS),
-        "Samo vokal" to only(AiStems.VOCALS),
+        "Karaoke (bez vokala)" to without(AiStems.LEAD, AiStems.BACK),
+        "Bez glavnog vokala" to without(AiStems.LEAD),
+        "Samo vokali" to only(AiStems.LEAD, AiStems.BACK),
         "Samo gitara" to only(AiStems.GUITAR),
         "Bez gitare" to without(AiStems.GUITAR),
+        "Samo klavijature" to only(AiStems.KEYS),
         "Samo bubnjevi" to only(AiStems.DRUMS),
         "Bez bubnjeva" to without(AiStems.DRUMS),
         "Samo bas" to only(AiStems.BASS),
         "Bez basa" to without(AiStems.BASS),
-        "Vokal i gitara" to only(AiStems.VOCALS, AiStems.GUITAR)
-    )
+        "Bez publike" to without(AiStems.CROWD)
+    ).filter { ver == 8 || !(it.first.contains("klavijature") || it.first.contains("publike") || it.first.contains("glavnog")) }
     Text(
-        "Ova pjesma je razdvojena AI-jem. Pali i gasi dijelove u bilo kojoj kombinaciji.",
+        "Ova pjesma je razdvojena AI-jem. Pali i gasi instrumente, a klizačem podesi glasnoću svakog (0–150 %).",
         color = MaterialTheme.colorScheme.onSurfaceVariant
     )
     Card {
         Column(Modifier.padding(vertical = 4.dp)) {
-            aiList.forEachIndexed { n, st ->
+            rows.forEachIndexed { n, st ->
                 if (n > 0) HorizontalDivider()
                 StemRow(st.icon, st.name, st.desc, on[st.idx]) { v ->
                     vm.setAi(on.toMutableList().also { it[st.idx] = v })
+                }
+                if (on[st.idx]) {
+                    var lv by remember(st.idx, vm.aiVersion) { mutableFloatStateOf(AiStems.level[st.idx]) }
+                    Row(Modifier.padding(start = 72.dp, end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Slider(
+                            value = lv, onValueChange = { lv = it; AiStems.level[st.idx] = it },
+                            onValueChangeFinished = { vm.setLevel(st.idx, lv) },
+                            valueRange = 0f..1.5f, modifier = Modifier.weight(1f)
+                        )
+                        Text("${(lv * 100).roundToInt()} %", Modifier.width(52.dp), style = MaterialTheme.typography.bodySmall)
+                    }
                 }
             }
         }
@@ -676,17 +697,19 @@ fun AiInstruments(vm: MainViewModel) {
             FilterChip(selected = on == st, onClick = { vm.setAi(st) }, label = { Text(name) })
         }
     }
+    TextButton(onClick = { for (i in 0 until AiStems.COUNT) vm.setLevel(i, 1f) }) { Text("Vrati sve glasnoće na 100 %") }
 }
 
 @Composable
-fun AiSeparateCard(vm: MainViewModel) {
+fun AiSeparateCard(vm: MainViewModel, again: Boolean = false) {
     val busy = vm.aiBusyId
     Card {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("AI razdvajanje", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleMedium)
+            Text(if (again) "Razdvoji ponovno, s više instrumenata" else "AI razdvajanje", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleMedium)
             Text(
-                "Čisto odvaja vokal, gitaru, bubnjeve, bas i ostale instrumente. Pjesma se razdvaja samo jednom; " +
-                    "poslije se instrumenti pale i gase trenutno. Prvi put se skida AI model od 69 MB. " +
+                if (again) "Ova pjesma je razdvojena starijom verzijom. Ponovnim razdvajanjem dobivaš i prateće vokale, klavijature te publiku i šum."
+                else "Čisto odvaja glavni i prateće vokale, gitaru, klavijature, bubnjeve, bas, ostale instrumente te publiku i šum. " +
+                    "Pjesma se razdvaja samo jednom; poslije se instrumenti pale i gase trenutno. Prvi put se skida AI model od 69 MB. " +
                     "Razdvajanje radi u pozadini: možeš spustiti aplikaciju, a napredak vidiš u obavijesti.",
                 style = MaterialTheme.typography.bodyMedium
             )
@@ -713,7 +736,7 @@ fun AiSeparateCard(vm: MainViewModel) {
                 }) {
                     Icon(Icons.Filled.AutoAwesome, null)
                     Spacer(Modifier.width(8.dp))
-                    Text("Razdvoji ovu pjesmu")
+                    Text(if (again) "Razdvoji ponovno" else "Razdvoji ovu pjesmu")
                 }
             }
         }

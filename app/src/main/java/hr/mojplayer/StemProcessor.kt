@@ -36,51 +36,6 @@ object Stems {
     }
 }
 
-/** Brza Fourierova transformacija (radix-2), za rastav zvuka na frekvencije. */
-private class Fft(private val n: Int) {
-    private val cosT = FloatArray(n / 2) { cos(2.0 * PI * it / n).toFloat() }
-    private val sinT = FloatArray(n / 2) { sin(2.0 * PI * it / n).toFloat() }
-    private val rev = IntArray(n).also { r ->
-        val bits = Integer.numberOfTrailingZeros(n)
-        for (i in 0 until n) r[i] = Integer.reverse(i) ushr (32 - bits)
-    }
-
-    fun transform(re: FloatArray, im: FloatArray, inverse: Boolean) {
-        for (i in 0 until n) {
-            val j = rev[i]
-            if (j > i) {
-                val tr = re[i]; re[i] = re[j]; re[j] = tr
-                val ti = im[i]; im[i] = im[j]; im[j] = ti
-            }
-        }
-        var size = 2
-        while (size <= n) {
-            val half = size / 2
-            val step = n / size
-            var i = 0
-            while (i < n) {
-                var k = 0
-                for (j in i until i + half) {
-                    val wr = cosT[k]
-                    val wi = if (inverse) sinT[k] else -sinT[k]
-                    val a = j + half
-                    val xr = re[a] * wr - im[a] * wi
-                    val xi = re[a] * wi + im[a] * wr
-                    re[a] = re[j] - xr; im[a] = im[j] - xi
-                    re[j] += xr; im[j] += xi
-                    k += step
-                }
-                i += size
-            }
-            size *= 2
-        }
-        if (inverse) {
-            val s = 1f / n
-            for (i in 0 until n) { re[i] *= s; im[i] *= s }
-        }
-    }
-}
-
 /**
  * Razdvajanje instrumenata u stvarnom vremenu, po frekvencijama.
  *
@@ -156,8 +111,8 @@ class StemProcessor : BaseAudioProcessor() {
             throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
         }
         channels = inputAudioFormat.channelCount
-        if (channels == Separator.CHANNELS) {
-            // pjesma razdvojena AI-jem: 8 kanala miješamo u stereo prema uključenim instrumentima
+        if (channels == Separator.CHANNELS || channels == 4) {
+            // pjesma razdvojena AI-jem: dijelove miješamo u stereo prema postavkama u izborniku Instrumenti
             return AudioProcessor.AudioFormat(inputAudioFormat.sampleRate, 2, C.ENCODING_PCM_16BIT)
         }
         if (channels !in 1..2) return AudioProcessor.AudioFormat.NOT_SET
@@ -183,6 +138,7 @@ class StemProcessor : BaseAudioProcessor() {
 
     override fun queueInput(inputBuffer: ByteBuffer) {
         if (channels == Separator.CHANNELS) { mixAi(inputBuffer); return }
+        if (channels == 4) { mixTimecode(inputBuffer); return }
         val frameBytes = 2 * channels
         val frames = inputBuffer.remaining() / frameBytes
         if (frames == 0) { inputBuffer.position(inputBuffer.limit()); return }
@@ -200,7 +156,7 @@ class StemProcessor : BaseAudioProcessor() {
     }
 
     override fun onQueueEndOfStream() {
-        if (channels == Separator.CHANNELS) return
+        if (channels == Separator.CHANNELS || channels == 4) return
         val frameBytes = 2 * channels
         val zeros = N + CEN * H
         val hops = (inCount + zeros) / H
@@ -209,25 +165,90 @@ class StemProcessor : BaseAudioProcessor() {
         out.flip()
     }
 
-    // glasnoće AI dijelova, glatko prate prekidače (~20 ms, bez pucketanja)
-    private val ag = FloatArray(AiStems.COUNT) { if (AiStems.on[it]) 1f else 0f }
+    // glasnoće AI dijelova, glatko prate postavke (~20 ms, bez pucketanja)
+    private val ag = FloatArray(AiStems.COUNT) { AiStems.gain(it) }
 
+    /** Stari format (.s6): 8 kanala - bubnjevi L/D, bas, vokal, gitara L/D, ostalo L/D. */
     private fun mixAi(inp: ByteBuffer) {
         val frames = inp.remaining() / Separator.FRAME_BYTES
         val out = replaceOutputBuffer(frames * 4)
         var p = inp.position()
-        val target = FloatArray(AiStems.COUNT) { if (AiStems.on[it]) 1f else 0f }
+        val target = FloatArray(AiStems.COUNT) { AiStems.gain(it) }
         for (f in 0 until frames) {
             for (i in 0 until AiStems.COUNT) ag[i] += (target[i] - ag[i]) * 0.0012f
             val d0 = inp.getShort(p).toFloat(); val d1 = inp.getShort(p + 2).toFloat()
             val bs = inp.getShort(p + 4).toFloat(); val vo = inp.getShort(p + 6).toFloat()
             val g0 = inp.getShort(p + 8).toFloat(); val g1 = inp.getShort(p + 10).toFloat()
             val o0 = inp.getShort(p + 12).toFloat(); val o1 = inp.getShort(p + 14).toFloat()
-            val common = bs * ag[AiStems.BASS] + vo * ag[AiStems.VOCALS]
+            val common = bs * ag[AiStems.BASS] + vo * ag[AiStems.LEAD]
             val l = common + d0 * ag[AiStems.DRUMS] + g0 * ag[AiStems.GUITAR] + o0 * ag[AiStems.OTHER]
             val r = common + d1 * ag[AiStems.DRUMS] + g1 * ag[AiStems.GUITAR] + o1 * ag[AiStems.OTHER]
             out.putShort(clip(l)); out.putShort(clip(r))
             p += Separator.FRAME_BYTES
+        }
+        inp.position(inp.limit())
+        out.flip()
+    }
+
+    // datoteke razdvojenih dijelova (novi format), otvorene po broju datoteke
+    private val files = HashMap<Int, java.io.RandomAccessFile>()
+    private var blk = ByteArray(0)
+
+    private fun fileFor(token: Int): java.io.RandomAccessFile? {
+        files[token]?.let { return it }
+        val path = AiTokens.path(token) ?: return null
+        return try { java.io.RandomAccessFile(path, "r").also { files[token] = it } } catch (_: Exception) { null }
+    }
+
+    /**
+     * Novi format (.s8): ulaz je vremenski kod (oznaka, broj datoteke, redni broj uzorka).
+     * Za svaki uzorak čitamo 8 stereo dijelova iz datoteke i miješamo ih prema postavkama.
+     */
+    private fun mixTimecode(inp: ByteBuffer) {
+        val frames = inp.remaining() / 8
+        val out = replaceOutputBuffer(frames * 4)
+        val base = inp.position()
+        val target = FloatArray(AiStems.COUNT) { AiStems.gain(it) }
+        var f = 0
+        while (f < frames) {
+            val p = base + f * 8
+            val magic = inp.getShort(p)
+            val token = inp.getShort(p + 2).toInt() and 0xFFFF
+            val idx = ((inp.getShort(p + 4).toInt() and 0xFFFF).toLong() shl 16) or (inp.getShort(p + 6).toLong() and 0xFFFF)
+            // niz uzastopnih uzoraka iste datoteke
+            var run = 1
+            while (f + run < frames) {
+                val q = base + (f + run) * 8
+                val i2 = ((inp.getShort(q + 4).toInt() and 0xFFFF).toLong() shl 16) or (inp.getShort(q + 6).toLong() and 0xFFFF)
+                if (inp.getShort(q) != magic || (inp.getShort(q + 2).toInt() and 0xFFFF) != token || i2 != idx + run) break
+                run++
+            }
+            val raf = if (magic == STEM_MAGIC) fileFor(token) else null
+            var got = 0
+            if (raf != null) {
+                val bytes = run * Separator.FRAME8
+                if (blk.size < bytes) blk = ByteArray(bytes)
+                try {
+                    raf.seek(idx * Separator.FRAME8)
+                    while (got < bytes) { val n = raf.read(blk, got, bytes - got); if (n <= 0) break; got += n }
+                } catch (_: Exception) { got = 0 }
+            }
+            val okFrames = got / Separator.FRAME8
+            for (j in 0 until run) {
+                for (i in 0 until AiStems.COUNT) ag[i] += (target[i] - ag[i]) * 0.0012f
+                if (j >= okFrames) { out.putShort(0); out.putShort(0); continue }
+                var l = 0f; var r = 0f
+                val o = j * Separator.FRAME8
+                for (s in 0 until AiStems.COUNT) {
+                    val g = ag[s]
+                    if (g < 0.0005f) continue
+                    val k = o + s * 4
+                    l += g * ((blk[k].toInt() and 0xFF) or (blk[k + 1].toInt() shl 8)).toShort()
+                    r += g * ((blk[k + 2].toInt() and 0xFF) or (blk[k + 3].toInt() shl 8)).toShort()
+                }
+                out.putShort(clip(l)); out.putShort(clip(r))
+            }
+            f += run
         }
         inp.position(inp.limit())
         out.flip()
@@ -411,5 +432,7 @@ class StemProcessor : BaseAudioProcessor() {
     override fun onReset() {
         clearAll()
         g.fill(1f)
+        files.values.forEach { try { it.close() } catch (_: Exception) {} }
+        files.clear()
     }
 }

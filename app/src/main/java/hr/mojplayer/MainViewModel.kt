@@ -123,8 +123,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun toItem(t: Track): MediaItem {
-        val ai = Separator.hasStems(getApplication(), t.id)
-        val uri = if (ai) stemsUri(t.id) else Uri.fromFile(File(t.file))
+        val ver = Separator.version(getApplication(), t.id)
+        val ai = ver != 0
+        val uri = if (ai) stemsUri(t.id, ver) else Uri.fromFile(File(t.file))
         return MediaItem.Builder()
             .setMediaId(t.id)
             .setUri(uri)
@@ -282,8 +283,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun aiVersionOf(id: String?): Int = if (id == null) 0 else Separator.version(getApplication(), id)
+
     fun setAi(values: List<Boolean>) {
         values.forEachIndexed { i, v -> AiStems.on[i] = v }
+        AiStems.save(getApplication())
+        aiVersion++
+    }
+
+    fun setLevel(i: Int, v: Float) {
+        AiStems.level[i] = v
         AiStems.save(getApplication())
         aiVersion++
     }

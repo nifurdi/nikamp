@@ -13,12 +13,19 @@ import androidx.media3.datasource.TransferListener
 import java.io.IOException
 import java.io.RandomAccessFile
 
-/** Adresa razdvojene pjesme: stems://x?id=<id pjesme> */
-fun stemsUri(trackId: String): Uri = Uri.Builder().scheme("stems").authority("x").appendQueryParameter("id", trackId).build()
+/** Adresa razdvojene pjesme: stems://x?id=<id pjesme>&v=<6|8> */
+fun stemsUri(trackId: String, version: Int): Uri =
+    Uri.Builder().scheme("stems").authority("x").appendQueryParameter("id", trackId).appendQueryParameter("v", version.toString()).build()
+
+/** Oznaka u kanalu 0 po kojoj StemProcessor prepoznaje vremenski kod. */
+const val STEM_MAGIC: Short = 0x4E4B
 
 /**
- * Pjesmu razdvojenu AI-jem pušta kao 8-kanalni WAV. Kanale u stereo miješa StemProcessor
- * prema uključenim instrumentima, pa je paljenje i gašenje trenutno.
+ * Pjesmu razdvojenu AI-jem pušta kao WAV.
+ * Novi format (v=8): 4 kanala s "vremenskim kodom" (oznaka, broj datoteke, redni broj uzorka).
+ *   StemProcessor po tome čita svih 8 stereo dijelova iz datoteke i miješa ih prema postavkama,
+ *   pa je promjena trenutna i nema ograničenja broja instrumenata.
+ * Stari format (v=6): datoteka se pušta izravno kao 8 kanala.
  */
 @OptIn(UnstableApi::class)
 class StemsDataSource(private val ctx: Context) : BaseDataSource(false) {
@@ -28,15 +35,28 @@ class StemsDataSource(private val ctx: Context) : BaseDataSource(false) {
     private var remaining = 0L
     private val header = ByteArray(44)
     private var opened = false
+    private var v8 = true
+    private var token = 0
+    private var frameBytes = 8
 
     override fun open(dataSpec: DataSpec): Long {
         transferInitializing(dataSpec)
         uri = dataSpec.uri
         val id = dataSpec.uri.getQueryParameter("id") ?: throw IOException("Nema id")
-        val f = Separator.stemsFile(ctx, id)
+        v8 = dataSpec.uri.getQueryParameter("v") != "6"
+        val f = if (v8) Separator.stemsFile8(ctx, id) else Separator.stemsFile(ctx, id)
         if (!f.exists()) throw IOException("Razdvojena pjesma ne postoji")
-        raf = RandomAccessFile(f, "r")
-        val dataLen = f.length() / Separator.FRAME_BYTES * Separator.FRAME_BYTES
+        val frames: Long
+        if (v8) {
+            frames = f.length() / Separator.FRAME8
+            token = AiTokens.register(f.absolutePath)
+            frameBytes = 8
+        } else {
+            frames = f.length() / Separator.FRAME_BYTES
+            raf = RandomAccessFile(f, "r")
+            frameBytes = Separator.FRAME_BYTES
+        }
+        val dataLen = frames * frameBytes
         writeHeader(dataLen)
         val total = 44 + dataLen
         pos = dataSpec.position
@@ -54,9 +74,9 @@ class StemsDataSource(private val ctx: Context) : BaseDataSource(false) {
         i32(4, 36 + dataLen)
         "WAVE".toByteArray().copyInto(header, 8)
         "fmt ".toByteArray().copyInto(header, 12)
-        i32(16, 16); i16(20, 1); i16(22, Separator.CHANNELS)
-        i32(24, Separator.SR.toLong()); i32(28, Separator.SR.toLong() * Separator.FRAME_BYTES)
-        i16(32, Separator.FRAME_BYTES); i16(34, 16)
+        i32(16, 16); i16(20, 1); i16(22, frameBytes / 2)
+        i32(24, Separator.SR.toLong()); i32(28, Separator.SR.toLong() * frameBytes)
+        i16(32, frameBytes); i16(34, 16)
         "data".toByteArray().copyInto(header, 36)
         i32(40, dataLen)
     }
@@ -65,10 +85,23 @@ class StemsDataSource(private val ctx: Context) : BaseDataSource(false) {
         if (length == 0) return 0
         if (remaining == 0L) return C.RESULT_END_OF_INPUT
         val n = minOf(length.toLong(), remaining).toInt()
-        val written: Int
+        var written: Int
         if (pos < 44) {
             written = minOf(n, (44 - pos).toInt())
             System.arraycopy(header, pos.toInt(), buffer, offset, written)
+        } else if (v8) {
+            written = n
+            for (i in 0 until n) {
+                val d = pos - 44 + i
+                val frame = d / 8
+                val v = when ((d % 8 / 2).toInt()) {
+                    0 -> STEM_MAGIC.toInt()
+                    1 -> token
+                    2 -> (frame shr 16).toInt()
+                    else -> frame.toInt()
+                }
+                buffer[offset + i] = (if (d % 2 == 0L) v and 0xFF else (v shr 8) and 0xFF).toByte()
+            }
         } else {
             val r = raf!!
             r.seek(pos - 44)

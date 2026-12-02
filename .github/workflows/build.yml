@@ -27,7 +27,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          gradle assembleRelease --no-daemon 2>&1 | tee build.log
+          gradle testReleaseUnitTest assembleRelease --no-daemon 2>&1 | tee build.log
 
       - name: Preimenuj
         run: cp app/build/outputs/apk/release/app-release.apk nikamp.apk

@@ -51,6 +51,14 @@ android {
     lint {
         abortOnError = false
     }
+    testOptions {
+        unitTests.all {
+            it.testLogging {
+                events("passed", "failed")
+                showStandardStreams = true
+            }
+        }
+    }
 }
 
 dependencies {
@@ -68,4 +76,5 @@ dependencies {
     implementation("com.google.guava:guava:33.2.1-android")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
+    testImplementation("junit:junit:4.13.2")
 }

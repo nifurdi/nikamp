@@ -22,42 +22,57 @@ import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import kotlin.coroutines.coroutineContext
 
-/**
- * Uključeni dijelovi pjesme razdvojene AI-jem.
- * Spremljeni zvuk ima 8 kanala: bubnjevi L/D, bas, vokal, gitara L/D, ostalo (klavir i dr.) L/D.
- */
+/** Dijelovi pjesme razdvojene AI-jem: uključenost i glasnoća (0–1,5). */
 object AiStems {
-    const val VOCALS = 0
-    const val GUITAR = 1
-    const val DRUMS = 2
-    const val BASS = 3
-    const val OTHER = 4
-    const val COUNT = 5
+    const val DRUMS = 0
+    const val BASS = 1
+    const val LEAD = 2
+    const val BACK = 3
+    const val GUITAR = 4
+    const val KEYS = 5
+    const val OTHER = 6
+    const val CROWD = 7
+    const val COUNT = 8
 
     val on = BooleanArray(COUNT) { true }
+    val level = FloatArray(COUNT) { 1f }
+
+    fun gain(i: Int) = if (on[i]) level[i] else 0f
 
     fun load(ctx: Context) {
-        val p = ctx.getSharedPreferences("aistems6", Context.MODE_PRIVATE)
-        for (i in 0 until COUNT) on[i] = p.getBoolean("s$i", true)
+        val p = ctx.getSharedPreferences("aistems8", Context.MODE_PRIVATE)
+        for (i in 0 until COUNT) { on[i] = p.getBoolean("s$i", true); level[i] = p.getFloat("l$i", 1f) }
     }
 
     fun save(ctx: Context) {
-        val e = ctx.getSharedPreferences("aistems6", Context.MODE_PRIVATE).edit()
-        for (i in 0 until COUNT) e.putBoolean("s$i", on[i])
+        val e = ctx.getSharedPreferences("aistems8", Context.MODE_PRIVATE).edit()
+        for (i in 0 until COUNT) { e.putBoolean("s$i", on[i]); e.putFloat("l$i", level[i]) }
         e.apply()
     }
 }
 
+/** Brojevi koji povezuju zvuk koji svira s datotekom razdvojenih dijelova. */
+object AiTokens {
+    private val byToken = java.util.concurrent.ConcurrentHashMap<Int, String>()
+    private val byPath = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private var next = 1
+    @Synchronized fun register(path: String): Int = byPath.getOrPut(path) { val t = next++; byToken[t] = path; t }
+    fun path(token: Int): String? = byToken[token]
+}
+
 /**
  * AI razdvajanje instrumenata (HT-Demucs, Meta, MIT licenca) na samom mobitelu.
- * Pjesma se razdvoji jednom na bubnjeve, bas, vokal, gitaru i ostalo i spremi;
+ * Pjesma se razdvoji jednom na bubnjeve, bas, glavni i prateće vokale, gitaru, klavijature,
+ * ostalo te publiku i šum, i spremi;
  * poslije se dijelovi pale i gase trenutno.
  */
 object Separator {
     const val MODEL_URL = "https://github.com/nifurdi/nikamp/releases/download/model-8/htdemucs6_lite.onnx"
     const val MODEL_SIZE = 68_701_128L
     const val MODEL_STEMS = 6        // izlaz modela: bubnjevi, bas, ostalo, vokal, gitara, klavir
-    const val CHANNELS = 8           // spremljeni kanali
+    const val CHANNELS = 8           // stari format (.s6): 8 kanala
+    const val OUT_STEMS = 8          // novi format (.s8): 8 stereo dijelova
+    const val FRAME8 = OUT_STEMS * 2 * 2
     const val SR = 44100
     const val SEG = 343_980
     const val FRAME_BYTES = CHANNELS * 2
@@ -100,16 +115,23 @@ object Separator {
     private fun stemsDir(ctx: Context) = File(ctx.filesDir, "stems").apply { mkdirs() }
     private fun safe(id: String) = Integer.toHexString(id.hashCode()) + "_" + id.length
     fun stemsFile(ctx: Context, trackId: String) = File(stemsDir(ctx), safe(trackId) + ".s6")
-    fun hasStems(ctx: Context, trackId: String) = stemsFile(ctx, trackId).exists()
-    fun deleteStems(ctx: Context, trackId: String) { stemsFile(ctx, trackId).delete() }
+    fun stemsFile8(ctx: Context, trackId: String) = File(stemsDir(ctx), safe(trackId) + ".s8")
+    /** 8 = novi format, 6 = stari (bez pratećih vokala, klavijatura i publike), 0 = nije razdvojena */
+    fun version(ctx: Context, trackId: String) = when {
+        stemsFile8(ctx, trackId).exists() -> 8
+        stemsFile(ctx, trackId).exists() -> 6
+        else -> 0
+    }
+    fun hasStems(ctx: Context, trackId: String) = version(ctx, trackId) != 0
+    fun deleteStems(ctx: Context, trackId: String) { stemsFile(ctx, trackId).delete(); stemsFile8(ctx, trackId).delete() }
 
     /** Briše najstarije razdvojene pjesme ako zauzimaju više od ~1,5 GB. */
     fun trimCache(ctx: Context, keepId: String?) {
-        val keep = keepId?.let { stemsFile(ctx, it).name }
-        val files = stemsDir(ctx).listFiles { f -> f.name.endsWith(".s6") }?.sortedBy { it.lastModified() } ?: return
+        val keep = keepId?.let { stemsFile8(ctx, it).name }
+        val files = stemsDir(ctx).listFiles { f -> f.name.endsWith(".s6") || f.name.endsWith(".s8") }?.sortedBy { it.lastModified() } ?: return
         var total = files.sumOf { it.length() }
         for (f in files) {
-            if (total <= 1_500_000_000L) break
+            if (total <= 2_000_000_000L) break
             if (f.name == keep) continue
             total -= f.length(); f.delete()
         }
@@ -182,7 +204,7 @@ object Separator {
         opts.setMemoryPatternOptimization(false)
         opts.setIntraOpNumThreads(if (safe) 1 else Runtime.getRuntime().availableProcessors().coerceIn(1, 4))
         busyFlag(ctx).writeText(track.id)
-        val outFile = stemsFile(ctx, track.id)
+        val outFile = stemsFile8(ctx, track.id)
         val part = File(outFile.parentFile, outFile.name + ".part")
         val tableShape = longArrayOf(2049, 1, 4096)
         val tables = dftTables().mapValues { (_, b) -> OnnxTensor.createTensor(env, b, tableShape) }
@@ -197,11 +219,14 @@ object Separator {
                     window[i] = v
                     window[SEG - 1 - i] = v
                 }
-                val acc = Array(MODEL_STEMS * 2) { FloatArray(SEG) }
+                val acc = Array(OUT_STEMS * 2) { FloatArray(SEG) }
+                val dsp = StemDsp()
+                val ys = Array(MODEL_STEMS * 2) { FloatArray(SEG) }
+                val tmp = Array(8) { FloatArray(SEG) }
                 val wsum = FloatArray(SEG)
                 val input = FloatArray(2 * SEG)
                 val shape = longArrayOf(1, 2, SEG.toLong())
-                val outBuf = ByteBuffer.allocate(SEG * FRAME_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+                val outBuf = ByteBuffer.allocate(SEG * FRAME8).order(ByteOrder.LITTLE_ENDIAN)
 
                 val t0 = System.currentTimeMillis()
                 FileOutputStream(part).use { fos ->
@@ -225,24 +250,35 @@ object Separator {
                             session.run(tables + ("mix" to x)).use { res ->
                                 val y = (res.get(0) as OnnxTensor).floatBuffer   // [1, 6, 2, SEG]
                                 for (sc in 0 until MODEL_STEMS * 2) {
-                                    val base = sc * SEG
-                                    val a = acc[sc]
-                                    for (t in 0 until clen) a[t] += y.get(base + t) * window[t]
+                                    y.position(sc * SEG)
+                                    y.get(ys[sc], 0, SEG)
                                 }
-                                for (t in 0 until clen) wsum[t] += window[t]
                             }
                         }
+                        // model: 0 bubnjevi, 1 bas, 2 ostalo, 3 vokal, 4 gitara, 5 klavir (×2 kanala)
+                        // vokal -> glavni + prateći; ostalo -> instrumenti + publika
+                        val sv = dsp.stft(ys[6], ys[7], clen)
+                        val lm = dsp.leadMask(sv)
+                        dsp.istft(sv, lm, false, tmp[0], tmp[1], clen)
+                        dsp.istft(sv, lm, true, tmp[2], tmp[3], clen)
+                        val so = dsp.stft(ys[4], ys[5], clen)
+                        val cm = dsp.crowdMask(so)
+                        dsp.istft(so, cm, true, tmp[4], tmp[5], clen)
+                        dsp.istft(so, cm, false, tmp[6], tmp[7], clen)
+                        // izlaz: bubnjevi, bas, glavni vokal, prateći, gitara, klavijature, ostalo, publika
+                        val src = arrayOf(ys[0], ys[1], ys[2], ys[3], tmp[0], tmp[1], tmp[2], tmp[3],
+                            ys[8], ys[9], ys[10], ys[11], tmp[4], tmp[5], tmp[6], tmp[7])
+                        for (sc in 0 until OUT_STEMS * 2) {
+                            val a = acc[sc]; val x = src[sc]
+                            for (t in 0 until clen) a[t] += x[t] * window[t]
+                        }
+                        for (t in 0 until clen) wsum[t] += window[t]
                         // dio [0, fin) više neće dobiti doprinose: zapiši ga
                         val fin = if (i == nChunks - 1) clen else minOf(stride, clen)
                         outBuf.clear()
                         for (t in 0 until fin) {
                             val k = 32767f / (if (wsum[t] > 1e-8f) wsum[t] else 1e-8f)
-                            // model: 0 bubnjevi, 1 bas, 2 ostalo, 3 vokal, 4 gitara, 5 klavir (×2 kanala)
-                            outBuf.putShort(pcm16(acc[0][t] * k)); outBuf.putShort(pcm16(acc[1][t] * k))
-                            outBuf.putShort(pcm16((acc[2][t] + acc[3][t]) * 0.5f * k))
-                            outBuf.putShort(pcm16((acc[6][t] + acc[7][t]) * 0.5f * k))
-                            outBuf.putShort(pcm16(acc[8][t] * k)); outBuf.putShort(pcm16(acc[9][t] * k))
-                            outBuf.putShort(pcm16((acc[4][t] + acc[10][t]) * k)); outBuf.putShort(pcm16((acc[5][t] + acc[11][t]) * k))
+                            for (sc in 0 until OUT_STEMS * 2) outBuf.putShort(pcm16(acc[sc][t] * k))
                         }
                         outBuf.flip()
                         while (outBuf.hasRemaining()) ch.write(outBuf)
