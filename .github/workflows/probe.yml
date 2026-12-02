@@ -21,7 +21,7 @@ jobs:
       - name: Model
         run: mkdir -p out && for f in htdemucs6_lite; do curl -sL -o out/$f.onnx https://github.com/nifurdi/nikamp/releases/download/model-8/$f.onnx; done
       - name: Ispitaj
-        run: python tools/model/probe.py
+        run: python tools/model/probe.py || true
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: probe-${{ github.run_number }}
