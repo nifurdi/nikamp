@@ -33,17 +33,22 @@ data class Track(
 
 data class Playlist(val id: String, val name: String, val ids: List<String>)
 
+/** Jedno izdanje (album, koncert) ili skupina pjesama iz jednog izvora. */
 data class IaItem(val id: String, val title: String, val creator: String)
 
+/** Jedna pjesma za skidanje. src: "ia" (Internet Archive), "cc" (ccMixter), "wc" (Wikimedia Commons). */
 data class IaFile(
     val itemId: String,
     val name: String,
     val title: String,
     val artist: String,
     val durationSec: Int,
-    val url: String
+    val url: String,
+    val src: String = "ia",
+    val referer: String? = null
 ) {
-    val key: String get() = "ia:$itemId/$name"
+    val key: String get() = "$src:$itemId/$name"
+    val ext: String get() = name.substringAfterLast('.', "mp3").lowercase().take(5).ifBlank { "mp3" }
 }
 
 /**
@@ -95,9 +100,82 @@ object FreeMusic {
         }.filter { it.id.isNotBlank() }
     }
 
+    private fun cleanHtml(s: String) = s.replace(Regex("<[^>]*>"), "").replace("&amp;", "&").replace("&#039;", "'").replace("&quot;", "\"").trim()
+
+    /** ccMixter: pjesme pod Creative Commons licencom. Sve pjesme u jednoj skupini. */
+    private fun ccMixter(query: String): List<IaFile> {
+        val url = "https://ccmixter.org/api/query?f=json&limit=25&search_type=any&search=" + enc(query)
+        val arr = JSONArray(get(url))
+        val out = ArrayList<IaFile>()
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            val files = o.optJSONArray("files") ?: continue
+            var pick: JSONObject? = null
+            for (j in 0 until files.length()) {
+                val f = files.getJSONObject(j)
+                val ext = f.optJSONObject("file_format_info")?.optString("default-ext") ?: ""
+                if (ext == "mp3") { pick = f; break }
+                if (pick == null && (ext == "ogg" || ext == "flac")) pick = f
+            }
+            val f = pick ?: continue
+            val dl = f.optString("download_url")
+            if (!dl.startsWith("http")) continue
+            out.add(
+                IaFile(
+                    itemId = "cc", name = o.optString("upload_id") + "/" + f.optString("file_name"),
+                    title = o.optString("upload_name"),
+                    artist = o.optString("user_real_name").ifBlank { o.optString("user_name") },
+                    durationSec = parseLen(f.optJSONObject("file_format_info")?.optString("ps") ?: ""),
+                    url = dl, src = "cc", referer = o.optString("file_page_url").ifBlank { null }
+                )
+            )
+        }
+        return out
+    }
+
+    /** Wikimedia Commons: glazba u javnom vlasništvu i pod slobodnim licencama. */
+    private fun commons(query: String): List<IaFile> {
+        val url = "https://commons.wikimedia.org/w/api.php?action=query&format=json&generator=search" +
+            "&gsrnamespace=6&gsrlimit=25&prop=imageinfo&iiprop=url%7Cmime%7Csize%7Cextmetadata" +
+            "&iiextmetadatafilter=Artist%7CObjectName&gsrsearch=" + enc("filetype:audio $query")
+        val pages = JSONObject(get(url)).optJSONObject("query")?.optJSONObject("pages") ?: return emptyList()
+        val out = ArrayList<IaFile>()
+        for (key in pages.keys()) {
+            val pg = pages.getJSONObject(key)
+            val info = pg.optJSONArray("imageinfo")?.optJSONObject(0) ?: continue
+            val mime = info.optString("mime")
+            if (!(mime.startsWith("audio/") || mime == "application/ogg")) continue
+            if (info.optLong("size") > 80_000_000L) continue
+            val meta = info.optJSONObject("extmetadata")
+            val fileName = pg.optString("title").removePrefix("File:")
+            val title = cleanHtml(meta?.optJSONObject("ObjectName")?.optString("value") ?: "").ifBlank { fileName.substringBeforeLast('.') }
+            out.add(
+                IaFile(
+                    itemId = "wc", name = pg.optString("pageid") + "/" + fileName,
+                    title = title,
+                    artist = cleanHtml(meta?.optJSONObject("Artist")?.optString("value") ?: "").ifBlank { "Wikimedia Commons" }.take(80),
+                    durationSec = info.optDouble("duration", 0.0).toInt(),
+                    url = info.optString("url").substringBefore("?"), src = "wc"
+                )
+            )
+        }
+        return out
+    }
+
     /** Traži i odmah provjerava: vraća samo izdanja koja stvarno imaju pjesme za skidanje. */
     suspend fun searchAvailable(query: String, onProgress: (Int) -> Unit): List<Pair<IaItem, List<IaFile>>> = coroutineScope {
-        val items = search(query)
+        val clean = query.trim()
+        val cc = async(Dispatchers.IO) { try { ccMixter(clean) } catch (_: Exception) { emptyList() } }
+        val wc = async(Dispatchers.IO) { try { commons(clean) } catch (_: Exception) { emptyList() } }
+        val ia = async { iaAvailable(query, onProgress) }
+        val groups = ArrayList<Pair<IaItem, List<IaFile>>>()
+        cc.await().let { if (it.isNotEmpty()) groups.add(IaItem("cc:$clean", "ccMixter: $clean", "Creative Commons glazba") to it) }
+        wc.await().let { if (it.isNotEmpty()) groups.add(IaItem("wc:$clean", "Wikimedia Commons: $clean", "Javno vlasništvo i slobodne licence") to it) }
+        groups + ia.await()
+    }
+
+    private suspend fun iaAvailable(query: String, onProgress: (Int) -> Unit): List<Pair<IaItem, List<IaFile>>> = coroutineScope {
+        val items = try { search(query) } catch (_: Exception) { emptyList() }
         val gate = Semaphore(6)
         val done = java.util.concurrent.atomic.AtomicInteger(0)
         onProgress(0)
@@ -208,8 +286,8 @@ class Library(private val ctx: Context) {
     /** Skida besplatnu pjesmu u aplikaciju. */
     suspend fun download(t: IaFile, onProgress: (Int) -> Unit) {
         val track = withContext(Dispatchers.IO) {
-            val base = "ia_" + Integer.toHexString(t.key.hashCode()) + "_" + t.key.length
-            val f = File(dir, "$base.mp3")
+            val base = t.src + "_" + Integer.toHexString(t.key.hashCode()) + "_" + t.key.length
+            val f = File(dir, "$base.${t.ext}")
             val tmp = File(dir, "$base.part")
             var url = URL(t.url)
             var c = url.openConnection() as HttpURLConnection
@@ -218,7 +296,9 @@ class Library(private val ctx: Context) {
                 c.connectTimeout = 15000
                 c.readTimeout = 30000
                 c.instanceFollowRedirects = false
-                c.setRequestProperty("User-Agent", "nikamp/1.0 (Android music player)")
+                c.setRequestProperty("User-Agent", "nikamp/1.0 (Android music player; github.com/nifurdi/nikamp)")
+                // ccMixter dopušta skidanje kad se zna s koje stranice pjesme dolazi (kao klik na njihovoj stranici)
+                t.referer?.let { c.setRequestProperty("Referer", it) }
                 val code = c.responseCode
                 if (code in 300..399) {
                     val loc = c.getHeaderField("Location") ?: break
@@ -263,7 +343,8 @@ class Library(private val ctx: Context) {
                     try { r.release() } catch (_: Exception) {}
                 }
             }
-            Track(t.key, t.title, t.artist, f.absolutePath, dur, "Internet Archive", "")
+            val srcName = when (t.src) { "cc" -> "ccMixter"; "wc" -> "Wikimedia Commons"; else -> "Internet Archive" }
+            Track(t.key, t.title, t.artist, f.absolutePath, dur, srcName, "")
         }
         tracks.removeAll { it.id == track.id }
         tracks.add(track)

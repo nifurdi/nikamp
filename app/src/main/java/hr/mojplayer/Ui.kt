@@ -277,7 +277,7 @@ fun SearchScreen(vm: MainViewModel) {
                 }
                 item(key = "footer") {
                     Text(
-                        "Besplatna i legalna glazba s Internet Archivea (Creative Commons i slobodna izdanja).",
+                        "Besplatna i legalna glazba: Internet Archive, ccMixter i Wikimedia Commons (Creative Commons, javno vlasništvo).",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(vertical = 16.dp)
