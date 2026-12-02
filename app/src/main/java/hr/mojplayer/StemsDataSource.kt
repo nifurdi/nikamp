@@ -48,7 +48,7 @@ class StemsDataSource(private val ctx: Context) : BaseDataSource(false) {
         if (!f.exists()) throw IOException("Razdvojena pjesma ne postoji")
         val frames: Long
         if (v8) {
-            frames = f.length() / Separator.FRAME8
+            frames = if (f.name.endsWith(".s8z")) StemReader(f).let { r -> r.frames.also { r.close() } } else f.length() / Separator.FRAME8
             token = AiTokens.register(f.absolutePath)
             frameBytes = 8
         } else {

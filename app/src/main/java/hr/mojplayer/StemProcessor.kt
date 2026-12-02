@@ -190,14 +190,39 @@ class StemProcessor : BaseAudioProcessor() {
         out.flip()
     }
 
-    // datoteke razdvojenih dijelova (novi format), otvorene po broju datoteke
-    private val files = HashMap<Int, java.io.RandomAccessFile>()
-    private var blk = ByteArray(0)
+    /** Čitač razdvojenih dijelova: sažeti (.s8z) ili nesažeti (.s8). */
+    private interface Src { fun read(idx: Long, count: Int, dst: ShortArray): Int; fun close() }
 
-    private fun fileFor(token: Int): java.io.RandomAccessFile? {
+    private class RawSrc(path: String) : Src {
+        private val raf = java.io.RandomAccessFile(path, "r")
+        private var b = ByteArray(0)
+        override fun read(idx: Long, count: Int, dst: ShortArray): Int {
+            val bytes = count * Separator.FRAME8
+            if (b.size < bytes) b = ByteArray(bytes)
+            raf.seek(idx * Separator.FRAME8)
+            var got = 0
+            while (got < bytes) { val n = raf.read(b, got, bytes - got); if (n <= 0) break; got += n }
+            val frames = got / Separator.FRAME8
+            for (i in 0 until frames * Separator.OUT_STEMS * 2) dst[i] = ((b[2 * i].toInt() and 0xFF) or (b[2 * i + 1].toInt() shl 8)).toShort()
+            return frames
+        }
+        override fun close() = raf.close()
+    }
+
+    private class ZSrc(path: String) : Src {
+        private val r = StemReader(java.io.File(path))
+        override fun read(idx: Long, count: Int, dst: ShortArray) = r.read(idx, count, dst)
+        override fun close() = r.close()
+    }
+
+    // datoteke razdvojenih dijelova, otvorene po broju datoteke
+    private val files = HashMap<Int, Src>()
+    private var blk = ShortArray(0)
+
+    private fun fileFor(token: Int): Src? {
         files[token]?.let { return it }
         val path = AiTokens.path(token) ?: return null
-        return try { java.io.RandomAccessFile(path, "r").also { files[token] = it } } catch (_: Exception) { null }
+        return try { (if (path.endsWith(".s8z")) ZSrc(path) else RawSrc(path)).also { files[token] = it } } catch (_: Exception) { null }
     }
 
     /**
@@ -223,28 +248,20 @@ class StemProcessor : BaseAudioProcessor() {
                 if (inp.getShort(q) != magic || (inp.getShort(q + 2).toInt() and 0xFFFF) != token || i2 != idx + run) break
                 run++
             }
-            val raf = if (magic == STEM_MAGIC) fileFor(token) else null
-            var got = 0
-            if (raf != null) {
-                val bytes = run * Separator.FRAME8
-                if (blk.size < bytes) blk = ByteArray(bytes)
-                try {
-                    raf.seek(idx * Separator.FRAME8)
-                    while (got < bytes) { val n = raf.read(blk, got, bytes - got); if (n <= 0) break; got += n }
-                } catch (_: Exception) { got = 0 }
-            }
-            val okFrames = got / Separator.FRAME8
+            val src = if (magic == STEM_MAGIC) fileFor(token) else null
+            val chs = Separator.OUT_STEMS * 2
+            if (blk.size < run * chs) blk = ShortArray(run * chs)
+            val okFrames = if (src != null) (try { src.read(idx, run, blk) } catch (_: Exception) { 0 }) else 0
             for (j in 0 until run) {
                 for (i in 0 until AiStems.COUNT) ag[i] += (target[i] - ag[i]) * 0.0012f
                 if (j >= okFrames) { out.putShort(0); out.putShort(0); continue }
                 var l = 0f; var r = 0f
-                val o = j * Separator.FRAME8
+                val o = j * chs
                 for (s in 0 until AiStems.COUNT) {
                     val g = ag[s]
                     if (g < 0.0005f) continue
-                    val k = o + s * 4
-                    l += g * ((blk[k].toInt() and 0xFF) or (blk[k + 1].toInt() shl 8)).toShort()
-                    r += g * ((blk[k + 2].toInt() and 0xFF) or (blk[k + 3].toInt() shl 8)).toShort()
+                    l += g * blk[o + 2 * s]
+                    r += g * blk[o + 2 * s + 1]
                 }
                 out.putShort(clip(l)); out.putShort(clip(r))
             }

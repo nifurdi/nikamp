@@ -13,7 +13,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
@@ -115,7 +114,12 @@ object Separator {
     private fun stemsDir(ctx: Context) = File(ctx.filesDir, "stems").apply { mkdirs() }
     private fun safe(id: String) = Integer.toHexString(id.hashCode()) + "_" + id.length
     fun stemsFile(ctx: Context, trackId: String) = File(stemsDir(ctx), safe(trackId) + ".s6")
-    fun stemsFile8(ctx: Context, trackId: String) = File(stemsDir(ctx), safe(trackId) + ".s8")
+    /** Sažeta datoteka 8 dijelova (.s8z); ako ne postoji, nesažeta iz v16 (.s8). */
+    fun stemsFile8(ctx: Context, trackId: String): File {
+        val z = File(stemsDir(ctx), safe(trackId) + ".s8z")
+        val raw = File(stemsDir(ctx), safe(trackId) + ".s8")
+        return if (!z.exists() && raw.exists()) raw else z
+    }
     /** 8 = novi format, 6 = stari (bez pratećih vokala, klavijatura i publike), 0 = nije razdvojena */
     fun version(ctx: Context, trackId: String) = when {
         stemsFile8(ctx, trackId).exists() -> 8
@@ -123,12 +127,16 @@ object Separator {
         else -> 0
     }
     fun hasStems(ctx: Context, trackId: String) = version(ctx, trackId) != 0
-    fun deleteStems(ctx: Context, trackId: String) { stemsFile(ctx, trackId).delete(); stemsFile8(ctx, trackId).delete() }
+    fun deleteStems(ctx: Context, trackId: String) {
+        stemsFile(ctx, trackId).delete()
+        File(stemsDir(ctx), safe(trackId) + ".s8").delete()
+        File(stemsDir(ctx), safe(trackId) + ".s8z").delete()
+    }
 
     /** Briše najstarije razdvojene pjesme ako zauzimaju više od ~1,5 GB. */
     fun trimCache(ctx: Context, keepId: String?) {
         val keep = keepId?.let { stemsFile8(ctx, it).name }
-        val files = stemsDir(ctx).listFiles { f -> f.name.endsWith(".s6") || f.name.endsWith(".s8") }?.sortedBy { it.lastModified() } ?: return
+        val files = stemsDir(ctx).listFiles { f -> f.name.endsWith(".s6") || f.name.endsWith(".s8") || f.name.endsWith(".s8z") }?.sortedBy { it.lastModified() } ?: return
         var total = files.sumOf { it.length() }
         for (f in files) {
             if (total <= 2_000_000_000L) break
@@ -204,7 +212,7 @@ object Separator {
         opts.setMemoryPatternOptimization(false)
         opts.setIntraOpNumThreads(if (safe) 1 else Runtime.getRuntime().availableProcessors().coerceIn(1, 4))
         busyFlag(ctx).writeText(track.id)
-        val outFile = stemsFile8(ctx, track.id)
+        val outFile = File(stemsDir(ctx), safe(track.id) + ".s8z")
         val part = File(outFile.parentFile, outFile.name + ".part")
         val tableShape = longArrayOf(2049, 1, 4096)
         val tables = dftTables().mapValues { (_, b) -> OnnxTensor.createTensor(env, b, tableShape) }
@@ -226,11 +234,11 @@ object Separator {
                 val wsum = FloatArray(SEG)
                 val input = FloatArray(2 * SEG)
                 val shape = longArrayOf(1, 2, SEG.toLong())
-                val outBuf = ByteBuffer.allocate(SEG * FRAME8).order(ByteOrder.LITTLE_ENDIAN)
+                val one = ShortArray(OUT_STEMS * 2)
 
                 val t0 = System.currentTimeMillis()
-                FileOutputStream(part).use { fos ->
-                    val ch = fos.channel
+                val writer = StemWriter(part, OUT_STEMS * 2)
+                try {
                     for (i in 0 until nChunks) {
                         coroutineContext.ensureActive()
                         val eta = if (i == 0) -1 else ((System.currentTimeMillis() - t0) / i * (nChunks - i) / 1000).toInt()
@@ -257,14 +265,13 @@ object Separator {
                         }
                         // model: 0 bubnjevi, 1 bas, 2 ostalo, 3 vokal, 4 gitara, 5 klavir (×2 kanala)
                         // vokal -> glavni + prateći; ostalo -> instrumenti + publika
+                        // drugi dio = ulaz minus prvi (maske su komplementarne), pa treba samo jedan povratak u zvuk
                         val sv = dsp.stft(ys[6], ys[7], clen)
-                        val lm = dsp.leadMask(sv)
-                        dsp.istft(sv, lm, false, tmp[0], tmp[1], clen)
-                        dsp.istft(sv, lm, true, tmp[2], tmp[3], clen)
+                        dsp.istft(sv, dsp.leadMask(sv), false, tmp[0], tmp[1], clen)
+                        for (t in 0 until clen) { tmp[2][t] = ys[6][t] - tmp[0][t]; tmp[3][t] = ys[7][t] - tmp[1][t] }
                         val so = dsp.stft(ys[4], ys[5], clen)
-                        val cm = dsp.crowdMask(so)
-                        dsp.istft(so, cm, true, tmp[4], tmp[5], clen)
-                        dsp.istft(so, cm, false, tmp[6], tmp[7], clen)
+                        dsp.istft(so, dsp.crowdMask(so), false, tmp[6], tmp[7], clen)
+                        for (t in 0 until clen) { tmp[4][t] = ys[4][t] - tmp[6][t]; tmp[5][t] = ys[5][t] - tmp[7][t] }
                         // izlaz: bubnjevi, bas, glavni vokal, prateći, gitara, klavijature, ostalo, publika
                         val src = arrayOf(ys[0], ys[1], ys[2], ys[3], tmp[0], tmp[1], tmp[2], tmp[3],
                             ys[8], ys[9], ys[10], ys[11], tmp[4], tmp[5], tmp[6], tmp[7])
@@ -275,13 +282,11 @@ object Separator {
                         for (t in 0 until clen) wsum[t] += window[t]
                         // dio [0, fin) više neće dobiti doprinose: zapiši ga
                         val fin = if (i == nChunks - 1) clen else minOf(stride, clen)
-                        outBuf.clear()
                         for (t in 0 until fin) {
                             val k = 32767f / (if (wsum[t] > 1e-8f) wsum[t] else 1e-8f)
-                            for (sc in 0 until OUT_STEMS * 2) outBuf.putShort(pcm16(acc[sc][t] * k))
+                            for (sc in 0 until OUT_STEMS * 2) one[sc] = pcm16(acc[sc][t] * k)
+                            writer.put(one)
                         }
-                        outBuf.flip()
-                        while (outBuf.hasRemaining()) ch.write(outBuf)
                         for (a in acc) {
                             System.arraycopy(a, stride, a, 0, SEG - stride)
                             java.util.Arrays.fill(a, SEG - stride, SEG, 0f)
@@ -289,6 +294,8 @@ object Separator {
                         System.arraycopy(wsum, stride, wsum, 0, SEG - stride)
                         java.util.Arrays.fill(wsum, SEG - stride, SEG, 0f)
                     }
+                } finally {
+                    writer.close()
                 }
             }
             if (!part.renameTo(outFile)) throw IOException("Spremanje nije uspjelo")
